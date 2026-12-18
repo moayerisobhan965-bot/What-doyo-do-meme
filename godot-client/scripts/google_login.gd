@@ -80,13 +80,15 @@ func _poll() -> void:
 			_pending_data = ""
 			break
 	if _pending_data.contains("\r\n\r\n") or _pending_data.contains("\n\n"):
-		_handle_request(_pending_data)
+		var done := _handle_request(_pending_data)
 		_pending_data = ""
 		_peer = null
-		_server.stop()
-		_server = null
+		if done:
+			_server.stop()
+			_server = null
 
-func _handle_request(raw: String) -> void:
+## Gibt true zurück, wenn der Login abgeschlossen ist (Server kann stoppen).
+func _handle_request(raw: String) -> bool:
 	var first_line: String = str(raw.split("\n")[0].strip_edges())
 	# Format: GET /?code=XXX&state=YYY HTTP/1.1
 	var parts := first_line.split(" ")
@@ -106,24 +108,28 @@ func _handle_request(raw: String) -> void:
 		if eq > 0:
 			params[pair.substr(0, eq)] = pair.substr(eq + 1).uri_decode()
 
+	# Mock-Loginseite (Demo-Modus ohne Google-Keys): Formular anzeigen
+	if path.find("mock-google") >= 0:
+		_respond_raw(_mock_html())
+		return false  # Server bleibt offen - warte auf das Formular-Submit
+
 	if params.has("error"):
 		_respond_html(false, "Login abgebrochen")
 		_finished = true
 		completed.emit(false, "Google-Login abgebrochen")
-		return
+		return true
+
+	var code: String = str(params.get("code", ""))
+	if code == "":
+		# Kein Code (z.B. favicon.ico oder andere Anfrage) → ignorieren, weiter warten
+		_respond_raw("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return false
 
 	if params.get("state", "") != _state:
 		_respond_html(false, "Ungültiger Login-Versuch")
 		_finished = true
 		completed.emit(false, "Ungültiger Login-Versuch")
-		return
-
-	var code: String = str(params.get("code", ""))
-	if code == "":
-		_respond_html(false, "Kein Code erhalten")
-		_finished = true
-		completed.emit(false, "Kein Code erhalten")
-		return
+		return true
 
 	_respond_html(true, "Erfolgreich! Du kannst zur App zurückkehren.")
 	var g := _global()
@@ -133,6 +139,37 @@ func _handle_request(raw: String) -> void:
 	else:
 		_finished = true
 		completed.emit(false, "Interner Fehler (Global nicht gefunden)")
+	return true
+
+func _mock_html() -> String:
+	var html := """<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>Anmelden - What Meme</title>
+<style>
+body{font-family:Roboto,Arial,sans-serif;background:#fff;display:flex;justify-content:center;padding-top:70px;margin:0}
+.box{border:1px solid #dadce0;border-radius:8px;padding:48px 40px 36px;width:380px}
+.logo{color:#4285F4;font-size:30px;font-weight:600;margin-bottom:10px}
+.title{font-size:24px;color:#202124;margin-bottom:6px}
+.sub{font-size:15px;color:#5f6368;margin-bottom:26px}
+input{width:100%;padding:13px;font-size:16px;border:1px solid #dadce0;border-radius:4px;margin-bottom:22px;box-sizing:border-box}
+button{background:#1a73e8;color:#fff;border:none;padding:11px 26px;font-size:15px;font-weight:500;border-radius:4px;cursor:pointer}
+button:hover{background:#1765cc}
+.hint{font-size:13px;color:#80868b;margin-top:18px}
+</style></head><body>
+<div class="box">
+<div class="logo">G</div>
+<div class="title">Anmelden</div>
+<div class="sub">Weiter mit <b>What Meme</b></div>
+<form method="GET" action="/">
+<input type="email" name="code" placeholder="deine@email.de" autofocus required>
+<input type="hidden" name="state" value="__STATE__">
+<button type="submit">Weiter</button>
+</form>
+<div class="hint">Demo-Modus: echtes Google-Login wird aktiviert, sobald GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET im Backend konfiguriert sind.</div>
+</div></body></html>"""
+	return _http_response(html.replace("__STATE__", _state))
+
+func _http_response(html: String) -> String:
+	return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % [html.to_utf8_buffer().size(), html]
 
 func _on_callback(result: int, code: int, text: String) -> void:
 	_finished = true
@@ -159,5 +196,9 @@ func _respond_html(success: bool, message: String) -> void:
 <body style="font-family:sans-serif;background:#1a1a2e;color:#eee;text-align:center;padding-top:80px">
 <h1 style="color:%s">%s</h1><p style="font-size:18px">Du kannst dieses Fenster jetzt schließen.</p>
 </body></html>""" % [color, message]
-	var response := "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % [html.to_utf8_buffer().size(), html]
+	_respond_raw(_http_response(html))
+
+func _respond_raw(response: String) -> void:
+	if _peer == null:
+		return
 	_peer.put_data(response.to_utf8_buffer())

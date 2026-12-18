@@ -11,6 +11,8 @@ var _status: Label
 var _back_panel: Control    # bei Verbindungsverlust
 
 var _built_signature := ""
+var _scoreboard_sig := ""
+var _toast_gen := 0
 var _selected_meme_id := -1
 var _meme_buttons: Dictionary = {}   # meme_id -> Button
 
@@ -176,18 +178,30 @@ func _render() -> void:
 
 	var round := int(room.get("current_round", 0))
 	var rounds_limit := int(room.get("rounds_limit", 0))
-	if rounds_limit > 0:
-		_round_label.text = "Runde %d/%d" % [round, rounds_limit]
-	else:
-		_round_label.text = "Runde %d" % round
-	_caption_label.text = "🃏 %s" % str(room.get("drawn_caption", ""))
+	var round_text := "Runde %d/%d" % [round, rounds_limit] if rounds_limit > 0 else "Runde %d" % round
+	if _round_label.text != round_text:
+		_round_label.text = round_text
+	var caption_text := "🃏 %s" % str(room.get("drawn_caption", ""))
+	if _caption_label.text != caption_text:
+		_caption_label.text = caption_text
 
 	var my_score := 0
 	var scores: Dictionary = room.get("scores", {})
 	if scores.has(Global.player_id):
 		my_score = int(scores[Global.player_id])
-	_score_label.text = "Punkte: %d" % my_score
-	_update_scoreboard(room, scores)
+	var score_text := "Punkte: %d" % my_score
+	if _score_label.text != score_text:
+		_score_label.text = score_text
+
+	# Scoreboard nur neu aufbauen, wenn sich Spieler/Punkte wirklich ändern
+	var sb_parts := PackedStringArray()
+	for p in room.get("players", []):
+		var spid := str(p.get("id", ""))
+		sb_parts.append("%s:%d:%s" % [spid, int(scores.get(spid, 0)), str(p.get("name", "?"))])
+	var sb_sig := "|".join(sb_parts)
+	if sb_sig != _scoreboard_sig:
+		_scoreboard_sig = sb_sig
+		_update_scoreboard(room, scores)
 
 	var signature := "%s_%d_%s" % [state, round, str(room.get("submissions", {}).size())]
 	if signature == _built_signature:
@@ -205,12 +219,14 @@ func _render() -> void:
 
 func _clear_body() -> void:
 	for child in _body.get_children():
+		_body.remove_child(child)
 		child.queue_free()
 	_selected_meme_id = -1
 	_meme_buttons.clear()
 
 func _update_scoreboard(room: Dictionary, scores: Dictionary) -> void:
 	for child in _scoreboard_flow.get_children():
+		_scoreboard_flow.remove_child(child)
 		child.queue_free()
 	for p in room.get("players", []):
 		var pid := str(p.get("id", ""))
@@ -467,9 +483,11 @@ func _set_rect_texture(rect: TextureRect, tex: ImageTexture) -> void:
 func _toast(text: String, color: Color = UI.TEXT) -> void:
 	_status.text = text
 	_status.add_theme_color_override("font_color", color)
+	_toast_gen += 1
+	var gen := _toast_gen
 	var t := get_tree().create_timer(3.0)
 	t.timeout.connect(func() -> void:
-		if is_inside_tree():
+		if is_inside_tree() and gen == _toast_gen:
 			_status.text = ""
 	)
 

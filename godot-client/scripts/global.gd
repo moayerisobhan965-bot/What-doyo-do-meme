@@ -8,13 +8,15 @@ signal ws_error(message: String)
 
 # ═══════════════════════════════════════════════════════════════
 # SERVER-KONFIGURATION
-# - Lokaler PC / Handy im gleichen WLAN: http://192.168.178.183:8000
-# - Android Emulator (PC-Server):    http://10.0.2.2:8000
-# - Produktion mit Domain:           https://whatmeme.de
+# - Öffentlicher Server (aus jedem Netzwerk erreichbar):
+#   https://affordable-signals-silver-olive.trycloudflare.com
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
-const DEFAULT_API_BASE := "http://192.168.178.183:8000"
+const DEFAULT_API_BASE := "https://affordable-signals-silver-olive.trycloudflare.com"
 const VERSION := "3.0.0"
+const IMG_POOL_SIZE := 3
+const IMG_TIMEOUT := 12.0
+const HTTP_TIMEOUT := 15.0
 
 var API_BASE: String
 var WS_BASE: String
@@ -40,26 +42,36 @@ var _queue: Array[Dictionary] = []
 var _current: Dictionary = {}
 var _busy := false
 
-# Bild-Warteschlange
-var _img_http: HTTPRequest
+# Bild-Warteschlange (mehrere parallele Downloads für flüssiges Laden)
+var _img_requests: Array[HTTPRequest] = []
 var _img_queue: Array[Dictionary] = []
-var _img_current: Dictionary = {}
-var _img_busy := false
-var texture_cache: Dictionary = {}   # url -> ImageTexture
-var texture_failed: Dictionary = {}  # url -> true
+var _img_in_flight: Dictionary = {}   # pool index -> {"url": String, "cb": Callable}
+var texture_cache: Dictionary = {}    # url -> ImageTexture
+var texture_failed: Dictionary = {}   # url -> true (nur bei 404)
 
 func _ready() -> void:
+	# Auf 60 FPS begrenzen → weniger GPU/CPU-Last und Akku auf Handys (auch 4 GB RAM)
+	Engine.max_fps = 60
+	# 2D-Spiel: 3D-Rendering im Viewport deaktivieren spart RAM/GPU
+	var vp := get_viewport()
+	if vp != null:
+		vp.disable_3d = true
+
 	var env := OS.get_environment("WM_API_BASE")
 	API_BASE = env if env != "" else DEFAULT_API_BASE
 	WS_BASE = API_BASE.replace("https://", "wss://").replace("http://", "ws://")
 
 	_http = HTTPRequest.new()
+	_http.timeout = HTTP_TIMEOUT
 	add_child(_http)
 	_http.request_completed.connect(_on_http_done)
 
-	_img_http = HTTPRequest.new()
-	add_child(_img_http)
-	_img_http.request_completed.connect(_on_img_done)
+	for i in IMG_POOL_SIZE:
+		var req := HTTPRequest.new()
+		req.timeout = IMG_TIMEOUT
+		add_child(req)
+		req.request_completed.connect(_on_img_done.bind(i))
+		_img_requests.append(req)
 
 func is_logged_in() -> bool:
 	return not token.is_empty()
@@ -131,21 +143,28 @@ func fetch_texture(url: String, cb: Callable = Callable()) -> void:
 	_drain_img_queue()
 
 func _drain_img_queue() -> void:
-	if _img_busy or _img_queue.is_empty():
+	if _img_queue.is_empty():
 		return
-	_img_busy = true
-	_img_current = _img_queue.pop_front()
-	var err := _img_http.request(_img_current["url"], PackedStringArray(), HTTPClient.METHOD_GET)
-	if err != OK:
-		_finish_img(0, PackedByteArray())
+	for i in _img_requests.size():
+		if _img_queue.is_empty():
+			return
+		if _img_in_flight.has(i):
+			continue
+		var req: HTTPRequest = _img_requests[i]
+		var job: Dictionary = _img_queue.pop_front()
+		_img_in_flight[i] = job
+		var err := req.request(job["url"], PackedStringArray(), HTTPClient.METHOD_GET)
+		if err != OK:
+			_img_in_flight.erase(i)
+			_finish_img(job, 0, PackedByteArray())
 
-func _on_img_done(_r: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
-	_finish_img(code, body)
+func _on_img_done(_r: int, code: int, _h: PackedStringArray, body: PackedByteArray, idx: int) -> void:
+	var job: Dictionary = _img_in_flight.get(idx, {})
+	_img_in_flight.erase(idx)
+	if not job.is_empty():
+		_finish_img(job, code, body)
 
-func _finish_img(code: int, body: PackedByteArray) -> void:
-	_img_busy = false
-	var req: Dictionary = _img_current
-	_img_current = {}
+func _finish_img(req: Dictionary, code: int, body: PackedByteArray) -> void:
 	var url: String = req.get("url", "")
 	var cb: Callable = req.get("cb", Callable())
 	var tex: ImageTexture = null
@@ -155,7 +174,7 @@ func _finish_img(code: int, body: PackedByteArray) -> void:
 			tex = ImageTexture.create_from_image(img)
 	if tex != null:
 		texture_cache[url] = tex
-	else:
+	elif code == 404:
 		texture_failed[url] = true
 	if cb.is_valid():
 		cb.call(tex)

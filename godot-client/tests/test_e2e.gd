@@ -33,6 +33,9 @@ var _closed_printed: Dictionary = {}
 var _gl: GoogleLogin
 var _gl_result: Array = []
 var _fake_client: StreamPeerTCP
+var _fake_mock_sent := false
+var _fake_code_sent := false
+var _fake_response := ""
 
 func _initialize() -> void:
 	g = load("res://scripts/global.gd").new()
@@ -98,11 +101,12 @@ func _process(_delta: float) -> bool:
 			18: _after_round()
 			19: _final_checks()
 			20: _google_client_start()
-			21: _google_client_redirect()
-			22: _google_client_wait()
-			23: _done()
+			21: _google_client_connect()
+			22: _google_client_check_page()
+			23: _google_client_wait()
 			24: _check_guest() ; _send_guest_stats(25)
 			25: _check_guest_stats() ; _google_start()
+			26: _done()
 	return false
 
 # ─────────────── HTTP-Helfer ───────────────
@@ -411,30 +415,60 @@ func _google_client_start() -> void:
 func _gl_ready() -> bool:
 	return _gl != null and _gl._server != null and _gl._server.is_listening()
 
-func _google_client_redirect() -> void:
+func _google_client_connect() -> void:
 	passes += 1
-	print("  ✅ Lokaler Server läuft - simuliere Google-Redirect")
+	print("  ✅ Lokaler Server läuft - simuliere Browser (lädt Mock-Loginseite)")
 	_fake_client = StreamPeerTCP.new()
 	var err := _fake_client.connect_to_host("127.0.0.1", 8452)
 	if err != OK:
 		_fail("Test-Browser kann nicht verbinden")
 		return
-	_wait(_fake_send, 22)
+	_wait(_fake_send_mock, 22)
 
-func _fake_send() -> bool:
+func _fake_send_mock() -> bool:
 	if _fake_client == null:
 		return false
 	_fake_client.poll()
 	if _fake_client.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-		var st: String = _gl._state
-		var code := "googleclient%s@test.de" % ts
-		var req := "GET /?code=%s&state=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % [code.uri_encode(), st.uri_encode()]
-		_fake_client.put_data(req.to_utf8_buffer())
+		if not _fake_mock_sent:
+			_fake_mock_sent = true
+			var st: String = _gl._state
+			var req := "GET /mock-google?state=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % st.uri_encode()
+			_fake_client.put_data(req.to_utf8_buffer())
+		while _fake_client.get_available_bytes() > 0:
+			_fake_response += _fake_client.get_utf8_string(_fake_client.get_available_bytes())
+		return _fake_response.contains("HTTP/1.1 200") and _fake_response.contains("</html>")
+	return false
+
+func _google_client_check_page() -> void:
+	if not (_fake_response.contains("type=\"email\"") or _fake_response.contains("mock-google")):
+		_fail("Mock-Loginseite fehlt im HTML")
+		return
+	passes += 1
+	print("  ✅ Mock-Loginseite mit Formular ausgeliefert")
+	_fake_client = StreamPeerTCP.new()
+	var err := _fake_client.connect_to_host("127.0.0.1", 8452)
+	if err != OK:
+		_fail("Test-Browser (2. Verbindung) fehlgeschlagen")
+		return
+	_wait(_fake_send_code, 23)
+
+func _fake_send_code() -> bool:
+	if _fake_client == null:
+		return false
+	_fake_client.poll()
+	if _fake_client.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		if not _fake_code_sent:
+			_fake_code_sent = true
+			var st: String = _gl._state
+			var code := "googleclient%s@test.de" % ts
+			var req := "GET /?code=%s&state=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % [code.uri_encode(), st.uri_encode()]
+			_fake_client.put_data(req.to_utf8_buffer())
 		return true
 	return false
 
 func _google_client_wait() -> void:
-	_wait(_gl_finished, 23)
+	_wait(_gl_finished, 26)
 
 func _gl_finished() -> bool:
 	return _gl != null and _gl.is_finished()
