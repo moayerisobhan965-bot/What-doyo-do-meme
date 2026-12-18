@@ -1,1 +1,9 @@
 godot-client/.godot/export_credentials.cfg
+
+# Generierte Build-Artefakte (nicht ins Repo!)
+godot-client/android/
+godot-client/build/
+godot-client/.godot/
+backend/__pycache__/
+__pycache__/
+*.pyc
