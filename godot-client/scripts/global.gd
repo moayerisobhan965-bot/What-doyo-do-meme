@@ -8,12 +8,12 @@ signal ws_error(message: String)
 
 # ═══════════════════════════════════════════════════════════════
 # SERVER-KONFIGURATION
-# - Öffentlicher Server (aus jedem Netzwerk erreichbar):
-#   https://affordable-signals-silver-olive.trycloudflare.com
+# - Fester öffentlicher Server (aus jedem Netzwerk erreichbar):
+#   https://eval-laundry-caused-refugees.trycloudflare.com
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
-const DEFAULT_API_BASE := "https://affordable-signals-silver-olive.trycloudflare.com"
-const VERSION := "3.0.0"
+const DEFAULT_API_BASE := "https://eval-laundry-caused-refugees.trycloudflare.com"
+const VERSION := "4.0.0"
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
 const HTTP_TIMEOUT := 15.0

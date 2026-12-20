@@ -14,6 +14,7 @@ var password := "password123"
 var tokens := {}        # name -> token
 var ids := {}           # name -> user id (int)
 var dev_codes := {}     # name -> verifizierungs-code
+var login_codes := {}   # name -> anmelde-code (Passwort vergessen)
 var room_code := ""
 
 var ws := {}            # "p2"/"p3" -> WebSocketPeer
@@ -90,7 +91,11 @@ func _process(_delta: float) -> bool:
 			7: _check_login(1) ; _send_register(2, 8)
 			8: _check_register(2) ; _send_verify(2, 9)
 			9: _check_verify(2) ; _send_login(2, 10)
-			10: _check_login(2) ; _send_guest(24)
+			10: _check_login(2) ; _send_forgot_code(0, 27)
+			27: _check_forgot_code(0) ; _send_code_login(0, login_codes.get(names[0], ""), 28)
+			28: _check_code_login(0) ; _send_code_login(0, login_codes.get(names[0], ""), 29)
+			29: _check_code_reuse_rejected() ; _send_password_login(0, 30)
+			30: _check_password_login(0) ; _send_guest(24)
 			11: _google_callback()
 			12: _check_google() ; _create_room()
 			13: _open_ws()
@@ -165,6 +170,62 @@ func _check_login(idx: int) -> void:
 	else:
 		_fail("Login-Antwort ohne access_token")
 		return
+
+# ─────────────── E-Mail-Code-Login ("Passwort vergessen") ───────────────
+func _send_forgot_code(idx: int, next_p: int) -> void:
+	print("Passwort vergessen / Anmelde-Code für %s anfordern..." % emails[idx])
+	_http(HTTPClient.METHOD_POST, "/api/auth/forgot-password", {"email": emails[idx]})
+	_wait(func(): return _http_done, next_p)
+
+func _check_forgot_code(idx: int) -> void:
+	if not _check_http(200, "Anmelde-Code per E-Mail angefordert"):
+		return
+	var data = JSON.parse_string(_http_text)
+	var code := ""
+	if data is Dictionary:
+		code = str(data.get("dev_code", ""))
+	if code.length() != 6 or not code.is_valid_int():
+		_fail("Kein 6-stelliger dev_code in forgot-password Antwort")
+		return
+	login_codes[names[idx]] = code
+	passes += 1
+	print("  ✅ 6-stelliger Anmelde-Code erzeugt (%s)" % code)
+
+func _send_code_login(idx: int, code: String, next_p: int) -> void:
+	_http(HTTPClient.METHOD_POST, "/api/auth/login-code", {"email": emails[idx], "code": code})
+	_wait(func(): return _http_done, next_p)
+
+func _check_code_login(idx: int) -> void:
+	if not _check_http(200, "Login mit E-Mail-Code erfolgreich"):
+		return
+	var data = JSON.parse_string(_http_text)
+	if not (data is Dictionary) or not data.has("access_token"):
+		_fail("Code-Login Antwort ohne access_token")
+		return
+	var u: Dictionary = data.get("user", {})
+	if str(u.get("email", "")) != emails[idx]:
+		_fail("Code-Login falscher User: %s" % str(u.get("email", "")))
+		return
+	passes += 1
+	print("  ✅ Code-Login liefert Token für %s (ohne neues Passwort)" % emails[idx])
+
+func _check_code_reuse_rejected() -> void:
+	_check_http(400, "Anmelde-Code ist nur einmal gültig")
+
+func _send_password_login(idx: int, next_p: int) -> void:
+	_http(HTTPClient.METHOD_POST, "/api/auth/login",
+		{"email": emails[idx], "password": password})
+	_wait(func(): return _http_done, next_p)
+
+func _check_password_login(idx: int) -> void:
+	if not _check_http(200, "Altes Passwort funktioniert weiterhin"):
+		return
+	var data = JSON.parse_string(_http_text)
+	if not (data is Dictionary) or not data.has("access_token"):
+		_fail("Passwort-Login nach Code-Login fehlgeschlagen")
+		return
+	passes += 1
+	print("  ✅ Passwort wurde durch Code-Login nicht geändert")
 
 # ─────────────── Gast-Modus ───────────────
 var _guest_token := ""

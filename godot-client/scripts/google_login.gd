@@ -26,7 +26,20 @@ func start(port: int = DEFAULT_PORT, open_browser: bool = true) -> void:
 	_port = port
 	_open_browser = open_browser
 	_finished = false
+	if OS.has_feature("web"):
+		_start_web()
+		return
 	_global().http(HTTPClient.METHOD_GET, "/api/auth/google/url?port=%d" % port, null, _on_url)
+
+## Web-Variante: Browser kann keinen lokalen TCP-Server starten.
+## Deshalb leitet die Seite auf die Backend-Mock-Login-Seite um; danach kommt
+## sie mit den Tokens im URL-Fragment zurück zur App.
+func _start_web() -> void:
+	var g := _global()
+	var base := ""
+	if g != null:
+		base = str(g.API_BASE)
+	JavaScriptBridge.eval("window.location.href = %s;" % JSON.stringify(base + "/api/auth/google/web/start"))
 
 ## Autoload "Global" zur Laufzeit holen (vermeidet Compile-Order-Probleme)
 func _global() -> Node:

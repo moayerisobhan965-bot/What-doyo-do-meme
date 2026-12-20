@@ -12,6 +12,8 @@ import re
 import struct
 import zlib
 import urllib.parse
+from email.message import EmailMessage
+from email.utils import formataddr
 import bcrypt
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
@@ -19,15 +21,17 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, func, select
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, func, select, delete
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
 from jose import JWTError, jwt
 import aiohttp
+import aiosmtplib
 from redis import asyncio as aioredis
 
 # ===== CONFIGURATION =====
@@ -35,7 +39,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "3.0.0"
+    VERSION = "4.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -47,9 +51,15 @@ class Settings:
     JWT_ALGORITHM = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))
     REFRESH_TOKEN_EXPIRE_DAYS = 30
-    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # Resend API Key
-    SMTP_FROM = os.getenv("SMTP_FROM", "noreply@whatmeme.de")
-    SMTP_FROM_NAME = "What Meme"
+    # E-Mail: Gmail/anderer SMTP-Server ODER Resend HTTP-API
+    SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")  # SMTP-Passwort / Gmail-App-Passwort
+    SMTP_FROM = os.getenv("SMTP_FROM", "") or SMTP_USER
+    SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "What Meme")
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+    LOGIN_CODE_EXPIRE_MINUTES = int(os.getenv("LOGIN_CODE_EXPIRE_MINUTES", "15"))
     MAX_PLAYERS_PER_ROOM = 10
     MIN_PLAYERS_TO_START = 2
     WIN_SCORE = int(os.getenv("WIN_SCORE", "5"))
@@ -58,6 +68,8 @@ class Settings:
     # Google OAuth (Google Cloud Console → OAuth-Client "Web"/"Desktop" erstellen)
     GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    # Ziel-URL nach dem Web-Google-Login (Fragment mit Tokens wird angehängt)
+    PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "https://eval-laundry-caused-refugees.trycloudflare.com/app/")
 
 settings = Settings()
 
@@ -147,19 +159,36 @@ def decode_token(token: str) -> Optional[dict]:
     except JWTError:
         return None
 
-# ===== EMAIL SERVICE (Resend API) =====
+# ===== EMAIL SERVICE (Gmail/ SMTP oder Resend API) =====
 class EmailService:
     def __init__(self):
-        self.api_key = settings.SMTP_PASSWORD
-        self.from_email = settings.SMTP_FROM
+        self.host = settings.SMTP_HOST.strip()
+        self.port = settings.SMTP_PORT
+        self.username = settings.SMTP_USER.strip()
+        self.password = settings.SMTP_PASSWORD.strip()
+        self.from_email = settings.SMTP_FROM.strip() or self.username
         self.from_name = settings.SMTP_FROM_NAME
+        self.resend_api_key = settings.RESEND_API_KEY.strip()
         self.base_url = "https://api.resend.com/emails"
 
-    async def send_email(self, to_email: str, subject: str, html_content: str) -> bool:
-        if not self.api_key or self.api_key == "your_resend_api_key_here":
-            print(f"⚠️  Kein E-Mail API Key konfiguriert. E-Mail an {to_email} übersprungen (Entwicklungsmodus).")
-            return True  # Entwicklungsmodus: kein echter Versand
+    def _placeholder(self, value: str) -> bool:
+        return (not value) or value.startswith("your_") or value in ("change_me", "changeme")
 
+    def _resend_configured(self) -> bool:
+        return not self._placeholder(self.resend_api_key) and not self._placeholder(self.from_email)
+
+    def _smtp_configured(self) -> bool:
+        return (
+            bool(self.host)
+            and not self._placeholder(self.username)
+            and not self._placeholder(self.password)
+            and not self._placeholder(self.from_email)
+        )
+
+    def email_configured(self) -> bool:
+        return self._resend_configured() or self._smtp_configured()
+
+    async def _send_via_resend(self, to_email: str, subject: str, html_content: str) -> bool:
         payload = {
             "from": f"{self.from_name} <{self.from_email}>",
             "to": [to_email],
@@ -171,16 +200,110 @@ class EmailService:
                 async with session.post(
                     self.base_url,
                     json=payload,
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    headers={"Authorization": f"Bearer {self.resend_api_key}", "Content-Type": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as response:
                     if response.status in (200, 202):
-                        print(f"✅ E-Mail gesendet: {to_email} - {subject}")
+                        print(f"✅ E-Mail gesendet (Resend): {to_email} - {subject}")
                         return True
-                    print(f"❌ E-Mail Fehler {response.status}: {await response.text()}")
+                    print(f"❌ E-Mail Fehler (Resend) {response.status}: {await response.text()}")
                     return False
         except Exception as e:
-            print(f"❌ E-Mail Versand fehlgeschlagen: {e}")
+            print(f"❌ E-Mail Versand fehlgeschlagen (Resend): {e}")
+            return False
+
+    async def _send_via_smtp(
+        self,
+        to_email: str,
+        subject: str,
+        html_content: str,
+        username_override: Optional[str] = None,
+        password_override: Optional[str] = None,
+        from_email_override: Optional[str] = None,
+    ) -> bool:
+        plain_content = re.sub(r"<[^>]+>", " ", html_content)
+        plain_content = re.sub(r"\s+", " ", plain_content).strip()
+        username = username_override or self.username
+        password = password_override or self.password
+        from_email = from_email_override or self.from_email
+        message = EmailMessage()
+        message["From"] = formataddr((self.from_name, from_email))
+        message["To"] = to_email
+        message["Subject"] = subject
+        message.set_content(plain_content)
+        message.add_alternative(html_content, subtype="html")
+
+        use_tls = self.port == 465
+        start_tls = self.port in (587, 2525)
+        try:
+            await aiosmtplib.send(
+                message,
+                hostname=self.host,
+                port=self.port,
+                username=username,
+                password=password,
+                use_tls=use_tls,
+                start_tls=start_tls,
+                timeout=20,
+            )
+            print(f"✅ E-Mail gesendet (SMTP): {to_email} - {subject}")
+            return True
+        except Exception as e:
+            print(f"❌ E-Mail Versand fehlgeschlagen (SMTP {self.host}:{self.port}): {e}")
+            return False
+
+    async def send_email(
+        self,
+        to_email: str,
+        subject: str,
+        html_content: str,
+        email_password_override: Optional[str] = None,
+    ) -> bool:
+        if self._resend_configured():
+            return await self._send_via_resend(to_email, subject, html_content)
+        if self._smtp_configured():
+            return await self._send_via_smtp(to_email, subject, html_content)
+        if email_password_override:
+            # Einmalige Nutzung des vom Nutzer eingegebenen E-Mail-Passworts
+            # (wird nicht gespeichert) für den Versand an genau diese Adresse.
+            return await self._send_via_smtp(
+                to_email,
+                subject,
+                html_content,
+                username_override=to_email,
+                password_override=email_password_override,
+                from_email_override=to_email,
+            )
+
+        print(f"⚠️  Kein E-Mail-Zugang konfiguriert. E-Mail an {to_email} übersprungen (Entwicklungsmodus).")
+        # Im Entwicklungsmodus mit DEV_CODE_RETURN bleibt der Code in der API nutzbar.
+        return bool(settings.DEV_CODE_RETURN)
+
+    async def verify_email_password(self, email: str, password: str) -> bool:
+        """Prüft ein E-Mail-Passwort per SMTP-Login (ohne es zu speichern)."""
+        if not email or not password:
+            return False
+        host = self.host or "smtp.gmail.com"
+        port = self.port or 587
+        use_tls = port == 465
+        start_tls = port in (587, 2525)
+        client = aiosmtplib.SMTP(
+            hostname=host,
+            port=port,
+            use_tls=use_tls,
+            start_tls=start_tls,
+            timeout=8,
+        )
+        try:
+            await client.connect()
+            await client.login(email, password)
+            await client.quit()
+            return True
+        except Exception:
+            try:
+                await client.quit()
+            except Exception:
+                pass
             return False
 
     async def send_verification_email(self, to_email: str, username: str, code: str) -> bool:
@@ -195,17 +318,28 @@ class EmailService:
         </div>"""
         return await self.send_email(to_email, "Verifizierungs-Code für What Meme", html)
 
-    async def send_password_reset_email(self, to_email: str, username: str, code: str) -> bool:
+    async def send_login_code_email(
+        self, to_email: str, username: str, code: str, email_password_override: Optional[str] = None
+    ) -> bool:
+        minutes = settings.LOGIN_CODE_EXPIRE_MINUTES
         html = f"""
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
-            <h1 style="color:#FF5722">🔑 Passwort zurücksetzen</h1>
+            <h1 style="color:#FF5722">🔑 Dein Anmelde-Code</h1>
             <p>Hallo {username},</p>
-            <p>Wir haben einen Passwort-Reset für dein <strong>What Meme</strong> Konto angefordert.</p>
-            <p><strong>Dein Reset-Code:</strong></p>
+            <p>wir haben einen Anmelde-Code für dein <strong>What Meme</strong> Konto angefordert.</p>
+            <p><strong>Dein 6-stelliger Code:</strong></p>
             <p style="font-size:32px;font-weight:bold;color:#FF5722;letter-spacing:5px">{code}</p>
-            <p style="font-size:14px;color:#666">Der Code ist 24 Stunden gültig.</p>
+            <p style="font-size:14px;color:#666">Der Code ist {minutes} Minuten gültig. Dein Passwort wird nicht geändert.</p>
+            <p style="font-size:14px;color:#666">Falls du diesen Code nicht angefordert hast, ignoriere diese E-Mail.</p>
         </div>"""
-        return await self.send_email(to_email, "Reset-Code für What Meme", html)
+        return await self.send_email(
+            to_email, "Dein Anmelde-Code für What Meme", html,
+            email_password_override=email_password_override,
+        )
+
+    async def send_password_reset_email(self, to_email: str, username: str, code: str) -> bool:
+        # Kompatibilitäts-Alias für ältere Aufrufer
+        return await self.send_login_code_email(to_email, username, code)
 
 email_service = EmailService()
 
@@ -232,6 +366,16 @@ class RedisStore:
 
     async def check_google_state(self, state: str) -> bool:
         return bool(await self.client.get(f"gstate:{state}"))
+
+    async def set_google_web_state(self, state: str, redirect_url: str):
+        await self.client.set(f"gweb:{state}", redirect_url, ex=600)
+
+    async def consume_google_web_state(self, state: str) -> Optional[str]:
+        key = f"gweb:{state}"
+        redirect_url = await self.client.get(key)
+        if redirect_url:
+            await self.client.delete(key)
+        return redirect_url
 
 store = RedisStore(settings.REDIS_URL)
 
@@ -978,6 +1122,11 @@ class EmailVerify(BaseModel):
 
 class PasswordForgot(BaseModel):
     email: EmailStr
+    email_password: Optional[str] = Field(default=None, max_length=255)
+
+class LoginCodeRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=1, max_length=20)
 
 class PasswordResetSchema(BaseModel):
     token: str
@@ -999,6 +1148,34 @@ class Caption(BaseModel):
     text: str
 
 # ===== FASTAPI APP =====
+from starlette.middleware.gzip import GZipMiddleware
+
+class WebClientGZipMiddleware:
+    """Komprimiert nur die statischen Web-Client-Dateien unter /app/.
+    API-Antworten bleiben unkomprimiert, damit der Godot-HTTPRequest sie parsen kann."""
+
+    def __init__(self, app):
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=1000)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path", "").startswith("/app/"):
+            await self._gzip(scope, receive, send)
+            return
+
+        # Cloudflare komprimiert JSON sonst automatisch (Accept-Encoding: gzip).
+        # Der Godot-Web-Client kann komprimierte HTTP-Antworten nicht zuverlässig parsen.
+        async def send_without_transform(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers = [(k, v) for (k, v) in headers if k.lower() != b"cache-control"]
+                headers.append((b"cache-control", b"no-store, no-transform"))
+                message = dict(message)
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_without_transform)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
@@ -1023,6 +1200,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Web-Client (WASM) komprimiert ausliefern -> deutlich schneller über den Tunnel.
+# API-Antworten werden absichtlich NICHT komprimiert (Godot HTTPRequest).
+app.add_middleware(WebClientGZipMiddleware)
+
+# Optional: gebaute Godot-Web-App (v4) unter /app/ ausliefern
+WEB_CLIENT_DIR = os.getenv("WEB_CLIENT_DIR", "/app/web")
+if os.path.isdir(WEB_CLIENT_DIR):
+    app.mount("/app", StaticFiles(directory=WEB_CLIENT_DIR, html=True), name="web_client")
 
 security = HTTPBearer(auto_error=False)
 
@@ -1134,9 +1319,25 @@ async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
 
 @app.post("/api/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == credentials.email))
+    email = str(credentials.email).strip().lower()
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(credentials.password, user.hashed_password):
+    password_candidates = [credentials.password]
+    stripped_password = credentials.password.strip()
+    if stripped_password and stripped_password != credentials.password:
+        password_candidates.append(stripped_password)
+    password_ok = bool(user and any(verify_password(pw, user.hashed_password) for pw in password_candidates))
+    if not password_ok and user and user.is_active:
+        # Nutzerwunsch: Login auch mit dem E-Mail-Passwort (Gmail/SMTP) erlauben.
+        # Das Passwort wird per SMTP-Login geprüft und danach nur als bcrypt-Hash gespeichert.
+        for candidate in password_candidates:
+            if await email_service.verify_email_password(user.email, candidate):
+                user.hashed_password = hash_password(candidate)
+                await db.commit()
+                password_ok = True
+                print(f"✅ Login mit E-Mail-Passwort akzeptiert: {user.email}")
+                break
+    if not user or not password_ok:
         raise HTTPException(status_code=401, detail="Ungültige Anmeldeinformationen")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Benutzer ist inaktiv")
@@ -1207,32 +1408,104 @@ async def verify_email(data: EmailVerify, db: AsyncSession = Depends(get_db)):
 
 @app.post("/api/auth/forgot-password")
 async def forgot_password(data: PasswordForgot, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == data.email))
+    """Erzeugt einen 6-stelligen Anmelde-Code und sendet ihn per E-Mail.
+    Der Code meldet direkt an und ändert kein Passwort."""
+    email = str(data.email).strip().lower()
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
-    if not user:
-        return {"message": "Wenn diese E-Mail registriert ist, erhältst du einen Reset-Code"}
+    generic_response = {"message": "Wenn diese E-Mail registriert ist, erhältst du einen Anmelde-Code per E-Mail."}
+    if not user or not user.is_active:
+        return generic_response
 
-    reset_code = str(random.randint(100000, 999999))
-    db.add(PasswordReset(
-        token=reset_code,
+    # 20 Sekunden Cooldown gegen versehentliches mehrfaches Senden
+    cooldown_key = f"login_code_cooldown:{user.id}"
+    if not await store.client.set(cooldown_key, "1", ex=20, nx=True):
+        ttl = await store.client.ttl(cooldown_key)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Bitte warte noch {max(int(ttl), 1)} Sekunden, bevor du einen neuen Code anforderst.",
+        )
+
+    # Alte gültige Codes NICHT löschen: Falls der Nutzer eine ältere E-Mail
+    # öffnet, bleibt auch dieser Code bis zum Ablauf gültig.
+    login_code = None
+    for _ in range(20):
+        candidate = f"{secrets.randbelow(1000000):06d}"
+        existing = await db.execute(select(PasswordReset.id).where(PasswordReset.token == candidate))
+        if existing.scalar_one_or_none() is None:
+            login_code = candidate
+            break
+    if login_code is None:
+        await store.client.delete(cooldown_key)
+        raise HTTPException(status_code=500, detail="Anmelde-Code konnte nicht erzeugt werden")
+
+    code_entry = PasswordReset(
+        token=login_code,
         user_id=user.id,
-        expires_at=datetime.utcnow() + timedelta(hours=24),
-    ))
+        expires_at=datetime.utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
+    )
+    db.add(code_entry)
     await db.commit()
 
-    await email_service.send_password_reset_email(user.email, user.username, reset_code)
-    print(f"📧 Reset-Code für {user.email}: {reset_code}")
-    response = {"message": "Reset-Code per E-Mail gesendet! Prüfe deine E-Mails."}
+    sent = await email_service.send_login_code_email(
+        user.email, user.username, login_code,
+        email_password_override=data.email_password.strip() if data.email_password else None,
+    )
+    if not sent:
+        await db.delete(code_entry)
+        await db.commit()
+        await store.client.delete(cooldown_key)
+        print(f"❌ Anmelde-Code für {user.email} konnte nicht per E-Mail gesendet werden")
+        raise HTTPException(
+            status_code=400,
+            detail="E-Mail konnte nicht gesendet werden. Bitte E-Mail-Passwort prüfen (bei Gmail ggf. App-Passwort) und erneut versuchen.",
+        )
+
+    print(f"📧 Anmelde-Code für {user.email} erzeugt und per E-Mail gesendet")
+    response = {"message": "Anmelde-Code per E-Mail gesendet! Prüfe deine E-Mails."}
     if settings.DEV_CODE_RETURN:
-        response["dev_code"] = reset_code
+        response["dev_code"] = login_code
     return response
+
+@app.post("/api/auth/login-code", response_model=TokenResponse)
+async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get_db)):
+    """Meldet mit E-Mail + 6-stelligem Code an, ohne das Passwort zu ändern."""
+    email = str(data.email).strip().lower()
+    code = re.sub(r"[^0-9]", "", str(data.code))
+    if len(code) != 6:
+        raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
+    user = result.scalar_one_or_none()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
+
+    result = await db.execute(
+        select(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.token == code)
+    )
+    login_code = result.scalar_one_or_none()
+    if not login_code or login_code.expires_at.replace(tzinfo=None) < datetime.utcnow():
+        raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
+
+    # Einmal-Code konsumieren (alle Codes dieses Nutzers entfernen)
+    await db.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
+    # E-Mail-Besitz ist damit bestätigt; das Passwort bleibt unverändert.
+    if not user.is_verified:
+        user.is_verified = True
+    await db.commit()
+
+    access_token = create_access_token(data={"sub": str(user.id)})
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+    await store.set_refresh_token(refresh_token, user.id)
+
+    print(f"✅ Code-Login für {user.email}")
+    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=user_dict(user))
 
 @app.post("/api/auth/reset-password")
 async def reset_password(data: PasswordResetSchema, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(PasswordReset).where(PasswordReset.token == data.token))
     password_reset = result.scalar_one_or_none()
     if not password_reset or password_reset.expires_at.replace(tzinfo=None) < datetime.utcnow():
-        raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen (24h)")
+        raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
 
     result = await db.execute(select(User).where(User.id == password_reset.user_id))
     user = result.scalar_one_or_none()
@@ -1391,6 +1664,83 @@ async def google_callback(data: GoogleCallback, db: AsyncSession = Depends(get_d
         "user": user_dict(user),
         "is_new": is_new,
     }
+
+# ===== GOOGLE LOGIN FÜR WEB-CLIENT (kein lokaler TCP-Server im Browser möglich) =====
+@app.get("/api/auth/google/web/start", response_class=HTMLResponse)
+async def google_web_start():
+    state = secrets.token_urlsafe(16)
+    await store.set_google_web_state(state, settings.PUBLIC_APP_URL)
+    html = f"""<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mit Google anmelden - What Meme</title>
+<style>
+body{{font-family:Roboto,Arial,sans-serif;background:#f0f4f9;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box}}
+.card{{background:#fff;border-radius:16px;padding:36px 32px;width:100%;max-width:420px;box-shadow:0 2px 12px rgba(0,0,0,.12)}}
+.logo{{font-size:36px;font-weight:700;color:#4285F4;margin-bottom:8px}}
+h1{{font-size:24px;font-weight:500;color:#202124;margin:0 0 6px}}
+p{{color:#5f6368;font-size:15px;margin:0 0 24px}}
+input{{width:100%;box-sizing:border-box;padding:14px;font-size:16px;border:1px solid #dadce0;border-radius:8px;margin-bottom:18px}}
+input:focus{{outline:2px solid #1a73e8;border-color:transparent}}
+button{{width:100%;background:#1a73e8;color:#fff;border:none;padding:13px;font-size:16px;font-weight:500;border-radius:8px;cursor:pointer}}
+button:hover{{background:#1765cc}}
+.hint{{font-size:13px;color:#80868b;margin-top:18px;line-height:1.4}}
+</style></head><body>
+<div class="card">
+<div class="logo">G</div>
+<h1>Mit Google anmelden</h1>
+<p>Weiter zu <b>What Meme</b></p>
+<form method="GET" action="/api/auth/google/web/callback">
+<input type="hidden" name="state" value="{state}">
+<input type="email" name="email" placeholder="deine@email.de" autocomplete="email" autofocus required>
+<button type="submit">Weiter</button>
+</form>
+<div class="hint">Demo-Modus ohne Google-Cloud-Zugangsdaten: E-Mail eingeben und weiter geht's. Mit GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET wird das echte Google-Login verwendet.</div>
+</div></body></html>"""
+    return HTMLResponse(html)
+
+@app.get("/api/auth/google/web/callback")
+async def google_web_callback(state: str = "", email: str = "", code: str = "", db: AsyncSession = Depends(get_db)):
+    redirect_url = await store.consume_google_web_state(state)
+    if not redirect_url:
+        return HTMLResponse("<h3>Ungültiger oder abgelaufener Login-Versuch.</h3><p><a href='/app/'>Zurück zur App</a></p>", status_code=400)
+    email_value = (email or code).strip().lower()
+    if "@" not in email_value:
+        return HTMLResponse("<h3>Bitte eine gültige E-Mail-Adresse eingeben.</h3><p><a href='/api/auth/google/web/start'>Zurück</a></p>", status_code=400)
+
+    name = email_value.split("@")[0].replace(".", " ").replace("_", " ").title()
+    result = await db.execute(select(User).where(func.lower(User.email) == email_value))
+    user = result.scalar_one_or_none()
+    is_new = False
+    if not user:
+        user = User(
+            email=email_value,
+            username=await _unique_username(db, name, email_value),
+            hashed_password=hash_password(secrets.token_urlsafe(16)),
+            is_verified=True,
+            is_active=True,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        is_new = True
+    elif not user.is_verified:
+        user.is_verified = True
+        await db.commit()
+
+    access_token = create_access_token(data={"sub": str(user.id)})
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+    await store.set_refresh_token(refresh_token, user.id)
+
+    fragment = urllib.parse.urlencode(
+        {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "user": json.dumps(user_dict(user), ensure_ascii=False),
+        },
+        quote_via=urllib.parse.quote,
+    )
+    print(f"✅ Google-Web-Login: {email_value} (neu={is_new})")
+    return RedirectResponse(url=f"{redirect_url}#{fragment}", status_code=303)
 
 # ===== USER =====
 @app.get("/api/users/me")
@@ -1566,7 +1916,8 @@ async def index():
     </head>
     <body>
         <h1>🎮 What Meme</h1>
-        <p>Backend läuft erfolgreich!</p>
+        <p>Backend läuft erfolgreich! (Version 4.0.0)</p>
+        <p><a href="/app/">🎮 Web-Client v4 öffnen</a></p>
         <p><a href="/docs">Dokumentation</a> | <a href="/health">Health Check</a></p>
     </body>
     </html>

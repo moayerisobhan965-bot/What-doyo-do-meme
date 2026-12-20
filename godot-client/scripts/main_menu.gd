@@ -2,13 +2,12 @@ extends Control
 ## Login / Registrierung - die erste Seite der App
 
 var _mode := "login"        # "login" | "register"
-var _code_mode := ""        # "" | "verify" | "reset"
+var _code_mode := ""        # "" | "verify" | "login_code"
 
 var _email: LineEdit
 var _username: LineEdit
 var _password: LineEdit
 var _code: LineEdit
-var _new_password: LineEdit
 var _status: Label
 var _login_tab: Button
 var _register_tab: Button
@@ -21,16 +20,20 @@ var _forgot_button: Button
 var _pending_email := ""
 var _pending_password := ""
 var _pending_username := ""
+var _forgot_cooldown_until := 0
 
 var _google: GoogleLogin
 
 func _ready() -> void:
 	_build_ui()
 	Global.ws_message.connect(_on_ws_message)
+	if _try_web_google_login():
+		return
 
 func _process(_delta: float) -> void:
 	if _google != null:
 		_google._poll()
+	_update_forgot_cooldown()
 
 func _exit_tree() -> void:
 	if Global.ws_message.is_connected(_on_ws_message):
@@ -137,9 +140,6 @@ func _build_ui() -> void:
 	_code = UI.line_edit("6-stelliger Code aus der E-Mail", false)
 	_code.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PHONE
 	_code_box.add_child(_code)
-	_new_password = UI.line_edit("Neues Passwort", true)
-	_new_password.visible = false
-	_code_box.add_child(_new_password)
 	_confirm_code_button = UI.button("Code bestätigen", 26)
 	_confirm_code_button.pressed.connect(_on_confirm_code_pressed)
 	_code_box.add_child(_confirm_code_button)
@@ -153,23 +153,26 @@ func _set_tab(mode: String) -> void:
 	_login_tab.add_theme_stylebox_override("normal", UI._sb(login_style))
 	_register_tab.add_theme_stylebox_override("normal", UI._sb(register_style))
 	_username_row.visible = mode == "register"
-	_password.placeholder_text = "Passwort (min. 8 Zeichen)" if mode == "register" else "Passwort"
+	_password.placeholder_text = "Passwort (min. 8 Zeichen)" if mode == "register" else "Passwort (E-Mail-Passwort)"
 	_action_button.text = "Konto erstellen" if mode == "register" else "Einloggen"
 	_hide_code_area()
 	_set_status("")
 
-func _show_code_area(reset_mode: bool) -> void:
-	_code_mode = "reset" if reset_mode else "verify"
-	_new_password.visible = reset_mode
+func _show_code_area(login_code_mode: bool) -> void:
+	_code_mode = "login_code" if login_code_mode else "verify"
 	_code_box.visible = true
 	_code.text = ""
-	_new_password.text = ""
+	if login_code_mode:
+		_code.placeholder_text = "6-stelliger Anmelde-Code aus der E-Mail"
+		_confirm_code_button.text = "Mit Code einloggen"
+	else:
+		_code.placeholder_text = "6-stelliger Bestätigungscode aus der E-Mail"
+		_confirm_code_button.text = "E-Mail bestätigen"
 
 func _hide_code_area() -> void:
 	_code_mode = ""
 	_code_box.visible = false
 	_code.text = ""
-	_new_password.text = ""
 
 func _set_status(text: String, color: Color = UI.MUTED) -> void:
 	_status.text = text
@@ -248,30 +251,45 @@ func _on_google_tokens(data: Dictionary) -> void:
 	_set_status("✅ Erfolgreich eingeloggt!", UI.GREEN)
 	_go_home()
 
+func _update_forgot_cooldown() -> void:
+	if _forgot_cooldown_until <= 0:
+		return
+	var remaining := int(ceil((_forgot_cooldown_until - Time.get_ticks_msec()) / 1000.0))
+	if remaining > 0:
+		_forgot_button.disabled = true
+		_forgot_button.text = "Erneut senden in %ds" % remaining
+	else:
+		_forgot_cooldown_until = 0
+		_forgot_button.disabled = false
+		_forgot_button.text = "Passwort vergessen"
+
 func _on_forgot_pressed() -> void:
+	if _forgot_cooldown_until > Time.get_ticks_msec():
+		var remaining := int(ceil((_forgot_cooldown_until - Time.get_ticks_msec()) / 1000.0))
+		_set_status("Bitte warte noch %d Sekunden, bevor du einen neuen Code anforderst." % remaining, UI.GOLD)
+		return
 	var email := _email.text.strip_edges()
 	if email == "":
 		_set_status("Bitte zuerst deine E-Mail eintippen.", UI.RED)
 		return
 	_pending_email = email
-	_set_status("Reset-Code wird gesendet...")
-	Global.http(HTTPClient.METHOD_POST, "/api/auth/forgot-password",
-		{"email": email}, _on_forgot_result)
+	_set_status("Anmelde-Code wird per E-Mail gesendet...")
+	_forgot_button.disabled = true
+	var body := {"email": email}
+	if _password.text != "":
+		body["email_password"] = _password.text
+	Global.http(HTTPClient.METHOD_POST, "/api/auth/forgot-password", body, _on_forgot_result)
 
 func _on_confirm_code_pressed() -> void:
-	var code := _code.text.strip_edges()
-	if code.length() < 6:
+	var code := _code.text.strip_edges().replace(" ", "").replace("-", "")
+	if code.length() != 6 or not code.is_valid_int():
 		_set_status("Bitte den 6-stelligen Code eingeben.", UI.RED)
 		return
-	if _code_mode == "reset":
-		var npw := _new_password.text
-		if npw.length() < 8:
-			_set_status("Neues Passwort muss mind. 8 Zeichen haben.", UI.RED)
-			return
-		_set_status("Passwort wird geändert...")
+	if _code_mode == "login_code":
+		_set_status("Anmelde-Code wird geprüft...")
 		_confirm_code_button.disabled = true
-		Global.http(HTTPClient.METHOD_POST, "/api/auth/reset-password",
-			{"token": code, "new_password": npw}, _on_reset_result)
+		Global.http(HTTPClient.METHOD_POST, "/api/auth/login-code",
+			{"email": _pending_email, "code": code}, _on_code_login_result)
 	else:
 		_set_status("Code wird geprüft...")
 		_confirm_code_button.disabled = true
@@ -284,14 +302,8 @@ func _on_register_result(_result: int, code: int, text: String) -> void:
 	if code == 200:
 		var data = JSON.parse_string(text)
 		if data is Dictionary:
-			if data.has("dev_code"):
-				# Dev-Modus (kein E-Mail-Key): Code direkt anzeigen + vorausfüllen
-				_set_status("✅ Konto erstellt! Dev-Code: %s (bereits eingetragen) → Code bestätigen." % str(data["dev_code"]), UI.GREEN)
-				_show_code_area(false)
-				_code.text = str(data["dev_code"])
-			else:
-				_set_status("✅ Konto erstellt! Wir haben dir einen Code per E-Mail geschickt. Bitte Code eingeben.", UI.GREEN)
-				_show_code_area(false)
+			_set_status("✅ Konto erstellt! Wir haben dir einen Code per E-Mail geschickt. Bitte Code eingeben.", UI.GREEN)
+			_show_code_area(false)
 		else:
 			_set_status("Unerwartete Server-Antwort.", UI.RED)
 	else:
@@ -328,33 +340,64 @@ func _on_verify_result(_result: int, code: int, text: String) -> void:
 
 func _on_forgot_result(_result: int, code: int, text: String) -> void:
 	if code == 200:
-		var data = JSON.parse_string(text)
-		if data is Dictionary and data.has("dev_code"):
-			_set_status("📧 Dev-Reset-Code: %s (bereits eingetragen)" % str(data["dev_code"]), UI.GREEN)
-			_show_code_area(true)
-			_code.text = str(data["dev_code"])
-		else:
-			_set_status("📧 Reset-Code gesendet! Bitte Code + neues Passwort eingeben.", UI.GREEN)
-			_show_code_area(true)
+		_forgot_cooldown_until = Time.get_ticks_msec() + 20000
+		_update_forgot_cooldown()
+		_set_status("📧 Anmelde-Code gesendet! Bitte den 6-stelligen Code aus deiner E-Mail eingeben. Dein Passwort bleibt unverändert. Du kannst in 20 Sekunden erneut einen Code anfordern.", UI.GREEN)
+		_show_code_area(true)
 	else:
+		_forgot_button.disabled = false
+		_forgot_button.text = "Passwort vergessen"
 		_set_status(_error_text(code, text), UI.RED)
 
-func _on_reset_result(_result: int, code: int, text: String) -> void:
+func _on_code_login_result(_result: int, code: int, text: String) -> void:
 	_confirm_code_button.disabled = false
 	if code == 200:
-		_set_status("✅ Passwort geändert! Du kannst dich jetzt einloggen.", UI.GREEN)
-		_hide_code_area()
-		_password.text = ""
-		_set_tab("login")
+		var data = JSON.parse_string(text)
+		if data is Dictionary and data.has("access_token"):
+			Global.set_auth(str(data["access_token"]), data.get("user", {}))
+			_set_status("✅ Erfolgreich mit E-Mail-Code eingeloggt!", UI.GREEN)
+			_go_home()
+		else:
+			_set_status("Unerwartete Server-Antwort.", UI.RED)
 	else:
 		_set_status(_error_text(code, text), UI.RED)
 
 # ───────────────────────── Helfer ─────────────────────────
+func _try_web_google_login() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	var raw_hash = JavaScriptBridge.eval("window.location.hash")
+	if typeof(raw_hash) != TYPE_STRING:
+		return false
+	var hash := str(raw_hash)
+	if not hash.begins_with("#") or not hash.contains("access_token="):
+		return false
+	var params := {}
+	for pair in hash.substr(1).split("&"):
+		var idx := pair.find("=")
+		if idx > 0:
+			params[pair.substr(0, idx)] = pair.substr(idx + 1).uri_decode()
+	var token := str(params.get("access_token", ""))
+	if token == "":
+		return false
+	JavaScriptBridge.eval("history.replaceState(null, '', window.location.pathname + window.location.search)")
+	var user_data := {}
+	if params.has("user"):
+		var parsed = JSON.parse_string(str(params["user"]))
+		if parsed is Dictionary:
+			user_data = parsed
+	Global.set_auth(token, user_data)
+	_set_status("✅ Erfolgreich mit Google eingeloggt!", UI.GREEN)
+	call_deferred("_go_home")
+	return true
+
 func _detail_from(text: String) -> String:
 	var data = JSON.parse_string(text)
 	if data is Dictionary and data.has("detail"):
 		if data["detail"] is String:
 			return str(data["detail"])
+		if data["detail"] is Array:
+			return "Ungültige Eingabe"
 	return ""
 
 func _error_text(code: int, text: String) -> String:
