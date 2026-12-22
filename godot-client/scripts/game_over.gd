@@ -67,16 +67,29 @@ func _build_ui() -> void:
 		row.add_child(nm)
 		row.add_child(UI.label("%d Punkte" % int(r["score"]), 26, UI.TEXT, HORIZONTAL_ALIGNMENT_RIGHT))
 
-	var play_again := UI.button("🏠 Zurück zur Startseite", 28)
-	play_again.pressed.connect(_on_home_pressed)
-	outer.add_child(play_again)
+	var menu_btn := UI.button("🏠 Zurück zum Menü", 28)
+	menu_btn.pressed.connect(_on_menu_pressed)
+	outer.add_child(menu_btn)
 
-func _on_home_pressed() -> void:
+	var again_btn := UI.button("🔄 Neuer Match", 28, UI.PANEL_LIGHT)
+	again_btn.pressed.connect(_on_new_match_pressed)
+	outer.add_child(again_btn)
+
+func _on_menu_pressed() -> void:
 	Global.send_ws({"event": "leave_room"})
 	Global.close_ws()
+	Global.room = {}
+	Global.room_code = ""
+	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+
+func _on_new_match_pressed() -> void:
+	Global.send_ws({"event": "leave_room"})
+	Global.close_ws()
+	Global.room = {}
+	Global.room_code = ""
 	get_tree().change_scene_to_file("res://scenes/home.tscn")
 
-# Android-Zurück-Button → Startseite
+# Android-Zurück-Button → Menü
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		_on_home_pressed()
+		_on_menu_pressed()

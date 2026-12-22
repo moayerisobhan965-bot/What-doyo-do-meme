@@ -3,3 +3,7 @@ res://scenes/game_over.tscn::b6d0925d5de98644f728881b794d9b12::1794501025::res:/
 res://scenes/home.tscn::6814230c3f3e0abb3f2ff18b492c2489::1794501025::res://.godot/exported/133200997/export-faa7347222d3a64766e63b75d2ad9c6a-home.scn
 res://scenes/lobby.tscn::1ef9de4132af5f680427341886baa5f6::1794501025::res://.godot/exported/133200997/export-f3d5c683a2834285b3c292f8847bd661-lobby.scn
 res://scenes/main_menu.tscn::b4c219e10c0e103b2f0bbdafb09d144b::1794501025::res://.godot/exported/133200997/export-ea5c6ad4629af728dc514cefde332394-main_menu.scn
+res://scenes/chat.tscn::c8583a372f0c5f556999255176ee74ac::1797871879::res://.godot/exported/133200997/export-88588006541e3392603d34d9ba476458-chat.scn
+res://scenes/friends.tscn::488b5b987a62338bf2249af55883e88d::1797871868::res://.godot/exported/133200997/export-dc54dbe44d8672c5edcba92053529eb9-friends.scn
+res://scenes/menu.tscn::72c8306af9583db2fa091b089a541ed1::1797871858::res://.godot/exported/133200997/export-1ce5c86e8ca186dcaaeaa8726f1268db-menu.scn
+res://scenes/profile.tscn::3b928765285ca219b0a1fb68330df95b::1797871849::res://.godot/exported/133200997/export-6d7687942d9a3fc039853f10d10deb7f-profile.scn

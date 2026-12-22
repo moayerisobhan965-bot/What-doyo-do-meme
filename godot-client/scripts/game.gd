@@ -15,6 +15,12 @@ var _scoreboard_sig := ""
 var _toast_gen := 0
 var _selected_meme_id := -1
 var _meme_buttons: Dictionary = {}   # meme_id -> Button
+var _chat_button: Button
+var _chat_panel: PanelContainer
+var _chat_log: VBoxContainer
+var _chat_scroll: ScrollContainer
+var _chat_input: LineEdit
+var _chat_unread := 0
 
 func _ready() -> void:
 	_build_ui()
@@ -57,6 +63,11 @@ func _build_ui() -> void:
 	_score_label = UI.label("Punkte: 0", 24, UI.GREEN, HORIZONTAL_ALIGNMENT_RIGHT)
 	_score_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_row.add_child(_score_label)
+
+	_chat_button = UI.button_secondary("💬 Chat", 20)
+	_chat_button.custom_minimum_size = Vector2(130, 50)
+	_chat_button.pressed.connect(_on_chat_toggle)
+	top_row.add_child(_chat_button)
 
 	# Caption-Zeile
 	var caption_panel := PanelContainer.new()
@@ -122,6 +133,51 @@ func _build_ui() -> void:
 	_status.custom_minimum_size = Vector2(0, 64)
 	add_child(_status)
 
+	# Match-Chat (Overlay, über Button oben rechts ein-/ausblendbar)
+	_chat_panel = PanelContainer.new()
+	var chat_sb := StyleBoxFlat.new()
+	chat_sb.bg_color = Color("0d1b2a")
+	chat_sb.border_color = Color("415a77")
+	chat_sb.set_border_width_all(2)
+	chat_sb.set_corner_radius_all(12)
+	chat_sb.content_margin_left = 10.0
+	chat_sb.content_margin_right = 10.0
+	chat_sb.content_margin_top = 8.0
+	chat_sb.content_margin_bottom = 8.0
+	_chat_panel.add_theme_stylebox_override("panel", chat_sb)
+	_chat_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_chat_panel.offset_left = 8
+	_chat_panel.offset_right = -8
+	_chat_panel.offset_top = -370
+	_chat_panel.offset_bottom = -78
+	_chat_panel.visible = false
+	_chat_panel.z_index = 10
+	add_child(_chat_panel)
+	var chat_box := VBoxContainer.new()
+	chat_box.add_theme_constant_override("separation", 6)
+	_chat_panel.add_child(chat_box)
+	var chat_title := UI.label("💬 Match-Chat", 20, UI.GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	chat_box.add_child(chat_title)
+	_chat_scroll = ScrollContainer.new()
+	_chat_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_chat_scroll.custom_minimum_size = Vector2(0, 190)
+	chat_box.add_child(_chat_scroll)
+	_chat_log = VBoxContainer.new()
+	_chat_log.add_theme_constant_override("separation", 4)
+	_chat_log.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_scroll.add_child(_chat_log)
+	var chat_row := HBoxContainer.new()
+	chat_row.add_theme_constant_override("separation", 6)
+	chat_box.add_child(chat_row)
+	_chat_input = UI.line_edit("Nachricht...", false, 20)
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.max_length = 500
+	chat_row.add_child(_chat_input)
+	var chat_send := UI.button("Senden", 19)
+	chat_send.custom_minimum_size = Vector2(110, 56)
+	chat_send.pressed.connect(_on_chat_send_pressed)
+	chat_row.add_child(chat_send)
+
 	# Verbindungsverlust-Panel (versteckt)
 	_back_panel = UI.panel()
 	_back_panel.set_anchors_preset(Control.PRESET_CENTER)
@@ -145,6 +201,18 @@ func _on_ws_message(msg: Dictionary) -> void:
 	if msg.has("room") and msg["room"] is Dictionary:
 		Global.room = msg["room"]
 	var event := str(msg.get("event", ""))
+	if event == "chat":
+		if Global.room.is_empty():
+			Global.room = {}
+		var arr: Array = Global.room.get("messages", [])
+		arr.append(msg)
+		Global.room["messages"] = arr
+		if _chat_panel.visible:
+			_append_chat_message(msg)
+		else:
+			_chat_unread += 1
+			_update_chat_button()
+		return
 	match event:
 		"game_over":
 			get_tree().change_scene_to_file("res://scenes/game_over.tscn")
@@ -475,8 +543,65 @@ func _show_result(room: Dictionary) -> void:
 	else:
 		v.add_child(UI.label("Nächste Runde startet gleich...", 24, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER))
 
+# ───────────────────────── MATCH-CHAT ─────────────────────────
+func _on_chat_toggle() -> void:
+	_chat_panel.visible = not _chat_panel.visible
+	if _chat_panel.visible:
+		_chat_unread = 0
+		_update_chat_button()
+		_rebuild_chat_log()
+		call_deferred("_scroll_chat_bottom")
+
+func _update_chat_button() -> void:
+	if _chat_button == null:
+		return
+	_chat_button.text = "💬 Chat" if _chat_unread <= 0 else "💬 (%d)" % _chat_unread
+
+func _rebuild_chat_log() -> void:
+	if _chat_log == null:
+		return
+	for c in _chat_log.get_children():
+		_chat_log.remove_child(c)
+		c.queue_free()
+	var msgs: Array = Global.room.get("messages", [])
+	if msgs.is_empty():
+		_chat_log.add_child(UI.label("Noch keine Nachrichten.", 18, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER))
+		return
+	for m in msgs:
+		if m is Dictionary:
+			_append_chat_message(m)
+
+func _append_chat_message(msg: Dictionary) -> void:
+	if _chat_log == null:
+		return
+	var pid := str(msg.get("player_id", ""))
+	var pname := str(msg.get("player_name", "?"))
+	var text := str(msg.get("message", ""))
+	if text == "":
+		return
+	var line := "%s: %s" % [pname, text]
+	var color := UI.GREEN if pid == Global.player_id else UI.TEXT
+	var lbl := UI.label(line, 18, color, HORIZONTAL_ALIGNMENT_LEFT)
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_log.add_child(lbl)
+	call_deferred("_scroll_chat_bottom")
+
+func _on_chat_send_pressed() -> void:
+	if _chat_input == null:
+		return
+	var text := _chat_input.text.strip_edges()
+	if text == "":
+		return
+	Global.send_ws({"event": "chat", "message": text})
+	_chat_input.text = ""
+
+func _scroll_chat_bottom() -> void:
+	if _chat_scroll != null and is_instance_valid(_chat_scroll):
+		_chat_scroll.scroll_vertical = int(_chat_scroll.get_v_scroll_bar().max_value)
+
 # ───────────────────────── Helfer ─────────────────────────
-func _set_rect_texture(rect: TextureRect, tex: ImageTexture) -> void:
+func _set_rect_texture(tex: ImageTexture, rect: TextureRect) -> void:
 	if rect != null and is_instance_valid(rect) and tex != null:
 		rect.texture = tex
 

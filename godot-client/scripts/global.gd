@@ -9,11 +9,12 @@ signal ws_error(message: String)
 # ═══════════════════════════════════════════════════════════════
 # SERVER-KONFIGURATION
 # - Fester öffentlicher Server (aus jedem Netzwerk erreichbar):
-#   https://eval-laundry-caused-refugees.trycloudflare.com
+#   https://python-sig-cove-departmental.trycloudflare.com
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
-const DEFAULT_API_BASE := "https://eval-laundry-caused-refugees.trycloudflare.com"
-const VERSION := "4.0.0"
+const DEFAULT_API_BASE := "https://python-sig-cove-departmental.trycloudflare.com"
+const VERSION := "5.0.0"
+const SESSION_PATH := "user://session.json"
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
 const HTTP_TIMEOUT := 15.0
@@ -60,6 +61,7 @@ func _ready() -> void:
 	var env := OS.get_environment("WM_API_BASE")
 	API_BASE = env if env != "" else DEFAULT_API_BASE
 	WS_BASE = API_BASE.replace("https://", "wss://").replace("http://", "ws://")
+	load_session()
 
 	_http = HTTPRequest.new()
 	_http.timeout = HTTP_TIMEOUT
@@ -84,6 +86,38 @@ func set_auth(tok: String, u: Dictionary) -> void:
 	token = tok
 	user = u
 	player_id = str(int(u.get("id", 0)))
+	save_session()
+
+func update_user(u: Dictionary) -> void:
+	user = u
+	player_id = str(int(u.get("id", 0)))
+	save_session()
+
+func save_session() -> void:
+	if token.is_empty():
+		clear_session()
+		return
+	var f := FileAccess.open(SESSION_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"access_token": token, "user": user}))
+
+func load_session() -> bool:
+	if not FileAccess.file_exists(SESSION_PATH):
+		return false
+	var f := FileAccess.open(SESSION_PATH, FileAccess.READ)
+	if f == null:
+		return false
+	var data = JSON.parse_string(f.get_as_text())
+	if data is Dictionary and str(data.get("access_token", "")) != "":
+		token = str(data["access_token"])
+		user = data.get("user", {}) if data.get("user") is Dictionary else {}
+		player_id = str(int(user.get("id", 0)))
+		return true
+	return false
+
+func clear_session() -> void:
+	if FileAccess.file_exists(SESSION_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SESSION_PATH))
 
 func logout() -> void:
 	close_ws()
@@ -93,6 +127,7 @@ func logout() -> void:
 	room = {}
 	room_code = ""
 	last_error = ""
+	clear_session()
 
 # ─────────────────────────── HTTP ───────────────────────────
 func http(method: int, path: String, body: Variant = null, cb: Callable = Callable()) -> void:

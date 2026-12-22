@@ -13,8 +13,12 @@ func _initialize() -> void:
 	# Home-Seite (mit Fake-Login)
 	var g: Node = root.get_node_or_null("Global")
 	if g:
-		g.set_auth("fake_token", {"id": 1, "username": "TestUser", "email": "t@t.de", "is_verified": true})
-	await _check_scene("res://scenes/home.tscn", "Home")
+		g.set_auth("fake_token", {"id": 1, "username": "TestUser", "email": "t@t.de", "is_verified": true, "profile_completed": true, "avatar_url": "/avatars/brown_man.png"})
+	await _check_scene("res://scenes/menu.tscn", "Menü")
+	await _check_scene("res://scenes/home.tscn", "Home (Spielen)")
+	await _check_scene("res://scenes/friends.tscn", "Freunde")
+	await _check_scene("res://scenes/chat.tscn", "Chat")
+	await _check_scene("res://scenes/profile.tscn", "Profil")
 	# Lobby (mit Fake-Raum)
 	if g:
 		g.room = {
@@ -81,6 +85,8 @@ func _initialize() -> void:
 		g.room["winner_id"] = "1"
 		g.room["scores"] = {"1": 2, "2": 1, "3": 0}
 	await _check_scene("res://scenes/game_over.tscn", "Spielende")
+	if g:
+		g.logout()
 
 	print("")
 	print("=== ERGEBNIS: %d bestanden, %d fehlgeschlagen ===" % [passes, fails])

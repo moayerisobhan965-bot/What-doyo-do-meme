@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, func, select, delete
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, func, select, delete, text, or_, and_
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
@@ -39,7 +39,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "4.0.0"
+    VERSION = "5.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -69,7 +69,7 @@ class Settings:
     GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
     # Ziel-URL nach dem Web-Google-Login (Fragment mit Tokens wird angehängt)
-    PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "https://eval-laundry-caused-refugees.trycloudflare.com/app/")
+    PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "https://python-sig-cove-departmental.trycloudflare.com/app/")
 
 settings = Settings()
 
@@ -99,6 +99,7 @@ class User(Base):
     is_verified = Column(Boolean, default=False, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     avatar_url = Column(String(500), nullable=True)
+    profile_completed = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), onupdate=func.now(), nullable=True)
 
@@ -127,6 +128,31 @@ class GameHistory(Base):
     won = Column(Boolean, nullable=False)
     total_players = Column(Integer, nullable=False)
     played_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+class FriendRequest(Base):
+    __tablename__ = "friend_requests"
+    id = Column(Integer, primary_key=True, index=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    status = Column(String(20), default="pending", nullable=False)  # pending / accepted / declined
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_key = Column(String(120), nullable=False, index=True)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    text = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+class RoomInvite(Base):
+    __tablename__ = "room_invites"
+    id = Column(Integer, primary_key=True, index=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    room_code = Column(String(10), nullable=False)
+    status = Column(String(20), default="pending", nullable=False)  # pending / accepted / declined
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 # ===== PASSWORD HASHING (bcrypt direkt - stabil mit Python 3.14) =====
 def hash_password(password: str) -> str:
@@ -586,6 +612,159 @@ def get_meme_png(meme_id: int) -> bytes:
         _meme_png_cache[meme_id] = _make_meme_png(meme_id)
     return _meme_png_cache[meme_id]
 
+# ===== PROFIL-AVATARE (serverseitig als PNG generiert) =====
+AVATAR_DEFAULT = "brown_man"
+AVATARS = [
+    {"id": "brown_man", "name": "Klassischer Mann", "bg": (255, 221, 102), "skin": (121, 72, 42), "hair": (35, 24, 18), "shirt": (33, 150, 243), "kind": "man"},
+    {"id": "light_man", "name": "Mann hell", "bg": (144, 224, 239), "skin": (245, 200, 160), "hair": (80, 50, 30), "shirt": (76, 175, 80), "kind": "man"},
+    {"id": "dark_man", "name": "Mann dunkel", "bg": (179, 157, 219), "skin": (78, 52, 46), "hair": (18, 15, 15), "shirt": (255, 87, 34), "kind": "man"},
+    {"id": "brown_woman", "name": "Frau braun", "bg": (255, 183, 197), "skin": (125, 78, 52), "hair": (40, 22, 18), "shirt": (233, 30, 99), "kind": "woman"},
+    {"id": "light_woman", "name": "Frau hell", "bg": (255, 235, 160), "skin": (250, 210, 180), "hair": (196, 120, 50), "shirt": (156, 39, 176), "kind": "woman"},
+    {"id": "robot", "name": "Roboter", "bg": (120, 200, 255), "skin": (190, 200, 210), "hair": (80, 95, 110), "shirt": (100, 110, 130), "kind": "robot"},
+    {"id": "cat", "name": "Katze", "bg": (255, 204, 153), "skin": (210, 140, 80), "hair": (120, 75, 40), "shirt": (120, 75, 40), "kind": "cat"},
+    {"id": "ninja", "name": "Ninja", "bg": (80, 90, 120), "skin": (220, 180, 150), "hair": (20, 20, 30), "shirt": (30, 30, 45), "kind": "ninja"},
+]
+_AVATAR_IDS = {a["id"] for a in AVATARS}
+_avatar_png_cache: Dict[str, bytes] = {}
+
+def _make_avatar_png(avatar_id: str) -> bytes:
+    info = next((a for a in AVATARS if a["id"] == avatar_id), AVATARS[0])
+    size = 160
+    bg = info["bg"]; skin = info["skin"]; hair = info["hair"]; shirt = info["shirt"]; kind = info["kind"]
+    buf = bytearray(size * size * 4)
+
+    def put(x: int, y: int, c) -> None:
+        if 0 <= x < size and 0 <= y < size:
+            i = (y * size + x) * 4
+            buf[i], buf[i + 1], buf[i + 2], buf[i + 3] = c[0], c[1], c[2], 255
+
+    def rect(x0: int, y0: int, x1: int, y1: int, c) -> None:
+        for yy in range(max(0, y0), min(size, y1)):
+            for xx in range(max(0, x0), min(size, x1)):
+                put(xx, yy, c)
+
+    def ellipse(cx: float, cy: float, rx: float, ry: float, c) -> None:
+        for yy in range(max(0, int(cy - ry - 1)), min(size, int(cy + ry + 2))):
+            for xx in range(max(0, int(cx - rx - 1)), min(size, int(cx + rx + 2))):
+                dx = (xx - cx) / rx; dy = (yy - cy) / ry
+                if dx * dx + dy * dy <= 1.0:
+                    put(xx, yy, c)
+
+    # Hintergrund mit leichtem Verlauf
+    for y in range(size):
+        t = y / float(size - 1)
+        c = (int(bg[0] * (1 - 0.12 * t)), int(bg[1] * (1 - 0.12 * t)), int(bg[2] * (1 - 0.12 * t)))
+        rect(0, y, size, y + 1, c)
+
+    white = (255, 255, 255); black = (25, 25, 30)
+
+    if kind == "cat":
+        # Ohren
+        for side in (-1, 1):
+            cx = 80 + side * 30
+            for yy in range(25, 62):
+                half = max(1, int((yy - 25) * 0.55))
+                rect(int(cx - half), yy, int(cx + half), yy + 1, hair)
+        ellipse(80, 102, 58, 48, shirt)  # Körper
+        ellipse(80, 75, 42, 38, skin)    # Kopf
+        # Augen
+        for ex in (64, 96):
+            ellipse(ex, 70, 8, 10, white)
+            ellipse(ex, 71, 4, 7, black)
+            put(ex - 2, 67, white); put(ex + 1, 67, white)
+        # Nase & Mund
+        ellipse(80, 85, 5, 4, (80, 45, 40))
+        rect(79, 88, 81, 94, (80, 45, 40))
+        rect(72, 94, 79, 96, (80, 45, 40)); rect(81, 94, 88, 96, (80, 45, 40))
+        # Schnurrhaare
+        for yy in (86, 92):
+            rect(35, yy, 56, yy + 1, white); rect(104, yy, 125, yy + 1, white)
+    elif kind == "robot":
+        # Körper
+        ellipse(80, 155, 58, 50, shirt)
+        # Kopf rechteckig
+        rect(44, 38, 116, 110, skin)
+        rect(48, 42, 112, 106, (225, 232, 240))
+        # Augen
+        ellipse(64, 70, 10, 10, (33, 150, 243)); ellipse(96, 70, 10, 10, (33, 150, 243))
+        ellipse(64, 70, 4, 4, black); ellipse(96, 70, 4, 4, black)
+        # Mund
+        rect(62, 90, 98, 95, (60, 70, 90))
+        for x in range(62, 98, 8):
+            rect(x, 90, x + 2, 95, (225, 232, 240))
+        # Antenne
+        rect(78, 20, 82, 38, hair); ellipse(80, 18, 7, 7, (255, 87, 34))
+    elif kind == "ninja":
+        # Körper
+        ellipse(80, 158, 60, 50, shirt)
+        # Kopf
+        ellipse(80, 76, 34, 38, skin)
+        # Maske / Kapuze
+        ellipse(80, 60, 37, 30, hair)
+        rect(43, 60, 117, 82, hair)
+        # Augenschlitz
+        rect(55, 68, 105, 82, skin)
+        for ex in (67, 93):
+            ellipse(ex, 75, 6, 6, white); ellipse(ex, 75, 3, 4, black)
+        # Stirnband
+        rect(43, 58, 117, 66, (220, 40, 40))
+        rect(110, 58, 130, 63, (220, 40, 40)); rect(122, 63, 130, 80, (220, 40, 40))
+    else:
+        # Frau: längere Haare hinter dem Kopf
+        if kind == "woman":
+            ellipse(80, 92, 45, 55, hair)
+            ellipse(80, 160, 62, 48, shirt)
+            # Schulterbereich
+            ellipse(80, 178, 70, 48, shirt)
+        else:
+            ellipse(80, 160, 62, 50, shirt)
+        # Hals
+        rect(68, 104, 92, 132, skin)
+        # Kopf
+        ellipse(80, 78, 33, 37, skin)
+        # Ohren
+        ellipse(48, 80, 6, 9, skin); ellipse(112, 80, 6, 9, skin)
+        # Haare
+        ellipse(80, 52, 34, 22, hair)
+        if kind == "woman":
+            ellipse(49, 80, 8, 26, hair); ellipse(111, 80, 8, 26, hair)
+        # Augenbrauen
+        rect(60, 66, 73, 69, hair); rect(87, 66, 100, 69, hair)
+        # Augen
+        for ex in (66, 94):
+            ellipse(ex, 77, 7, 8, white)
+            ellipse(ex, 78, 3, 5, black)
+            put(ex - 2, 75, white)
+        # Nase
+        put(79, 86, (int(skin[0]*0.72), int(skin[1]*0.72), int(skin[2]*0.72)))
+        put(80, 86, (int(skin[0]*0.72), int(skin[1]*0.72), int(skin[2]*0.72)))
+        # Lächeln
+        for xx in range(69, 92):
+            dy = int(((xx - 80) ** 2) / 90.0)
+            put(xx, 94 + dy, (95, 35, 35)); put(xx, 95 + dy, (95, 35, 35))
+        if kind == "man":
+            # klassischer Kragen
+            for k in range(10):
+                rect(74 - k, 126 + k, 76 - k, 132 + k, (240, 240, 245))
+                rect(86 + k, 126 + k, 88 + k, 132 + k, (240, 240, 245))
+
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)
+        raw += bytes(buf[y * size * 4:(y + 1) * size * 4])
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+            + _png_chunk(b"IEND", b""))
+
+def get_avatar_png(avatar_id: str) -> bytes:
+    if avatar_id not in _AVATAR_IDS:
+        avatar_id = AVATAR_DEFAULT
+    if avatar_id not in _avatar_png_cache:
+        _avatar_png_cache[avatar_id] = _make_avatar_png(avatar_id)
+    return _avatar_png_cache[avatar_id]
+
 CAPTIONS = [
     "Wenn du am Montag aufwachst...",
     "Mein WLAN, wenn ich zocke...",
@@ -650,13 +829,16 @@ async def _room_lock(room_code: str) -> asyncio.Lock:
 class GameLogic:
     async def create_room(self, room_code: str, host_id: str, host_name: str,
                           max_players: int = 10, avatar_url: Optional[str] = None,
-                          rounds_limit: int = 0, is_guest: bool = False) -> dict:
+                          rounds_limit: int = 0, is_guest: bool = False,
+                          random_match: bool = False) -> dict:
         room = {
             "code": room_code,
             "state": GameState.LOBBY,
             "host_id": host_id,
             "max_players": max_players,
             "rounds_limit": rounds_limit,  # 0 = unbegrenzt
+            "is_random": random_match,
+            "messages": [],
             "players": [{
                 "id": host_id, "name": host_name, "is_host": True,
                 "is_guest": is_guest, "is_ready": True, "avatar_url": avatar_url, "score": 0
@@ -1040,6 +1222,23 @@ class GameLogic:
     async def get_room_state(self, room_code: str) -> Optional[dict]:
         return await store.get_room_state(room_code)
 
+    async def add_chat_message(self, room_code: str, player_id: str, player_name: str, text: str) -> dict:
+        async with await _room_lock(room_code):
+            room = await store.get_room_state(room_code)
+            if not room:
+                raise ValueError("Raum nicht gefunden")
+            msg = {
+                "id": secrets.token_hex(6),
+                "player_id": player_id,
+                "player_name": player_name,
+                "message": text,
+                "timestamp": datetime.utcnow().isoformat() + "Z",
+            }
+            room.setdefault("messages", []).append(msg)
+            room["messages"] = room["messages"][-100:]
+            await store.set_room_state(room_code, room)
+            return msg
+
 _timers: Dict[str, asyncio.Task] = {}
 game_logic = GameLogic()
 
@@ -1116,9 +1315,14 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     user: Dict[str, Any]
+    is_new: bool = False
+    needs_profile: bool = False
 
 class EmailVerify(BaseModel):
     token: str
+
+class EmailCodeRequest(BaseModel):
+    email: EmailStr
 
 class PasswordForgot(BaseModel):
     email: EmailStr
@@ -1132,9 +1336,41 @@ class PasswordResetSchema(BaseModel):
     token: str
     new_password: str = Field(..., min_length=8, max_length=100)
 
+class ProfileUpdate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50)
+    avatar_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("username")
+    @classmethod
+    def username_alphanumeric(cls, v):
+        if not v.replace("_", "").isalnum():
+            raise ValueError("Nur Buchstaben, Zahlen und Unterstriche erlaubt")
+        return v
+
+class FriendRequestBody(BaseModel):
+    username: str = Field(..., min_length=1, max_length=50)
+
+class FriendRespondBody(BaseModel):
+    request_id: int
+    accept: bool
+
+class FriendChatSend(BaseModel):
+    friend_ids: List[int]
+    text: str = Field(..., min_length=1, max_length=1000)
+
+class RoomInviteCreate(BaseModel):
+    friend_id: int
+
+class RoomInviteRespond(BaseModel):
+    accept: bool
+
 class RoomCreate(BaseModel):
     max_players: int = Field(10, ge=2, le=10)
     rounds_limit: int = Field(0, ge=0, le=100)  # 0 = unbegrenzt (bis 5 Punkte)
+
+class RandomMatchRequest(BaseModel):
+    max_players: int = Field(4, ge=2, le=10)
+    rounds_limit: int = Field(0, ge=0, le=100)
 
 class Meme(BaseModel):
     id: int
@@ -1180,6 +1416,10 @@ class WebClientGZipMiddleware:
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Migrationen für bestehende Datenbanken
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
     print("✅ Datenbank-Tabellen erstellt/geprüft")
     yield
     await engine.dispose()
@@ -1244,8 +1484,57 @@ def user_dict(user: User) -> dict:
         "email": user.email,
         "username": user.username,
         "is_verified": user.is_verified,
-        "avatar_url": user.avatar_url,
+        "avatar_url": user.avatar_url or f"/avatars/{AVATAR_DEFAULT}.png",
+        "profile_completed": bool(getattr(user, "profile_completed", False)),
     }
+
+async def _accepted_friend_ids(db: AsyncSession, user_id: int):
+    result = await db.execute(select(FriendRequest).where(
+        FriendRequest.status == "accepted",
+        or_(FriendRequest.from_user_id == user_id, FriendRequest.to_user_id == user_id),
+    ))
+    ids = set()
+    for fr in result.scalars().all():
+        ids.add(fr.to_user_id if fr.from_user_id == user_id else fr.from_user_id)
+    return ids
+
+async def _are_friends(db: AsyncSession, a: int, b: int) -> bool:
+    if a == b:
+        return False
+    result = await db.execute(select(FriendRequest.id).where(
+        FriendRequest.status == "accepted",
+        or_(and_(FriendRequest.from_user_id == a, FriendRequest.to_user_id == b),
+            and_(FriendRequest.from_user_id == b, FriendRequest.to_user_id == a)),
+    ).limit(1))
+    return result.scalar_one_or_none() is not None
+
+def _friend_conversation_key(ids) -> str:
+    return "friends:" + ",".join(str(x) for x in sorted(set(int(i) for i in ids)))
+
+async def _validate_friend_ids(db: AsyncSession, current_user: User, raw_ids):
+    ids = sorted(set(int(x) for x in raw_ids if int(x) != current_user.id))
+    if not ids:
+        raise HTTPException(status_code=400, detail="Bitte mindestens einen Freund auswählen")
+    friend_ids = await _accepted_friend_ids(db, current_user.id)
+    for fid in ids:
+        if fid not in friend_ids:
+            raise HTTPException(status_code=403, detail="Chat ist nur mit Freunden möglich")
+    return ids, _friend_conversation_key([current_user.id] + ids)
+
+def _format_chat_message(msg: ChatMessage, users_by_id: Dict[int, User]) -> dict:
+    sender = users_by_id.get(msg.sender_id)
+    return {
+        "id": msg.id,
+        "sender_id": msg.sender_id,
+        "sender_name": sender.username if sender else "?",
+        "avatar_url": (sender.avatar_url or f"/avatars/{AVATAR_DEFAULT}.png") if sender else f"/avatars/{AVATAR_DEFAULT}.png",
+        "text": msg.text,
+        "created_at": msg.created_at.isoformat() if msg.created_at else "",
+    }
+
+def _ensure_registered(user: User) -> None:
+    if user.email.endswith("@guest.local"):
+        raise HTTPException(status_code=403, detail="Gäste können keine Freunde oder Freundschaftschats nutzen – nur den Match-Chat.")
 
 # ===== ENDPOINTS =====
 @app.get("/health")
@@ -1467,6 +1756,73 @@ async def forgot_password(data: PasswordForgot, db: AsyncSession = Depends(get_d
         response["dev_code"] = login_code
     return response
 
+@app.post("/api/auth/email-code/request")
+async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(get_db)):
+    """Neuer Login/Registrierungs-Flow: E-Mail eingeben -> Code per E-Mail erhalten.
+    Legt bei unbekannter E-Mail automatisch ein Konto an (Profil danach einrichten)."""
+    raw_email = str(data.email).strip()
+    email = raw_email.lower()
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
+    user = result.scalar_one_or_none()
+    if user and not user.is_active:
+        return {"message": "Wenn diese E-Mail gültig ist, erhältst du einen Anmelde-Code per E-Mail."}
+    if not user:
+        base_name = "spieler" + secrets.token_hex(3)
+        username = await _unique_username(db, base_name, email)
+        user = User(
+            email=raw_email,
+            username=username,
+            hashed_password=hash_password(secrets.token_urlsafe(16)),
+            is_verified=False,
+            is_active=True,
+            profile_completed=False,
+        )
+        db.add(user)
+        await db.flush()
+
+    cooldown_key = f"login_code_cooldown:{user.id}"
+    if not await store.client.set(cooldown_key, "1", ex=20, nx=True):
+        ttl = await store.client.ttl(cooldown_key)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Bitte warte noch {max(int(ttl), 1)} Sekunden, bevor du einen neuen Code anforderst.",
+        )
+
+    login_code = None
+    for _ in range(20):
+        candidate = f"{secrets.randbelow(1000000):06d}"
+        existing = await db.execute(select(PasswordReset.id).where(PasswordReset.token == candidate))
+        if existing.scalar_one_or_none() is None:
+            login_code = candidate
+            break
+    if login_code is None:
+        await store.client.delete(cooldown_key)
+        raise HTTPException(status_code=500, detail="Anmelde-Code konnte nicht erzeugt werden")
+
+    code_entry = PasswordReset(
+        token=login_code,
+        user_id=user.id,
+        expires_at=datetime.utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
+    )
+    db.add(code_entry)
+    await db.commit()
+
+    sent = await email_service.send_login_code_email(user.email, user.username, login_code)
+    if not sent:
+        await db.delete(code_entry)
+        await db.commit()
+        await store.client.delete(cooldown_key)
+        raise HTTPException(
+            status_code=400,
+            detail="E-Mail konnte nicht gesendet werden. Bitte später erneut versuchen.",
+        )
+
+    print(f"📧 Anmelde-Code für {user.email} erzeugt und per E-Mail gesendet")
+    response = {"message": "Anmelde-Code per E-Mail gesendet! Prüfe deine E-Mails."}
+    if settings.DEV_CODE_RETURN:
+        response["dev_code"] = login_code
+    return response
+
 @app.post("/api/auth/login-code", response_model=TokenResponse)
 async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get_db)):
     """Meldet mit E-Mail + 6-stelligem Code an, ohne das Passwort zu ändern."""
@@ -1492,13 +1848,19 @@ async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get
     if not user.is_verified:
         user.is_verified = True
     await db.commit()
+    await db.refresh(user)
 
     access_token = create_access_token(data={"sub": str(user.id)})
     refresh_token = create_refresh_token(data={"sub": str(user.id)})
     await store.set_refresh_token(refresh_token, user.id)
 
     print(f"✅ Code-Login für {user.email}")
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=user_dict(user))
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        user=user_dict(user),
+        needs_profile=not bool(getattr(user, "profile_completed", False)),
+    )
 
 @app.post("/api/auth/reset-password")
 async def reset_password(data: PasswordResetSchema, db: AsyncSession = Depends(get_db)):
@@ -1663,6 +2025,7 @@ async def google_callback(data: GoogleCallback, db: AsyncSession = Depends(get_d
         "token_type": "bearer",
         "user": user_dict(user),
         "is_new": is_new,
+        "needs_profile": not bool(getattr(user, "profile_completed", False)),
     }
 
 # ===== GOOGLE LOGIN FÜR WEB-CLIENT (kein lokaler TCP-Server im Browser möglich) =====
@@ -1747,6 +2110,185 @@ async def google_web_callback(state: str = "", email: str = "", code: str = "", 
 async def get_current_user_info(current_user: User = Depends(get_current_user)):
     return user_dict(current_user)
 
+@app.put("/api/users/me/profile")
+async def update_profile(data: ProfileUpdate, current_user: User = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)):
+    username = data.username.strip()
+    if len(username) < 3 or not username.replace("_", "").isalnum():
+        raise HTTPException(status_code=400, detail="Nur Buchstaben, Zahlen und Unterstriche erlaubt (min. 3 Zeichen)")
+    result = await db.execute(select(User).where(
+        func.lower(User.username) == username.lower(), User.id != current_user.id
+    ))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="Username bereits vergeben")
+    avatar_url = data.avatar_url or f"/avatars/{AVATAR_DEFAULT}.png"
+    m = re.match(r"^/avatars/([a-zA-Z0-9_]+)\.png$", avatar_url)
+    if not m or m.group(1) not in _AVATAR_IDS:
+        raise HTTPException(status_code=400, detail="Ungültiges Profilbild")
+    current_user.username = username
+    current_user.avatar_url = avatar_url
+    current_user.profile_completed = True
+    await db.commit()
+    await db.refresh(current_user)
+    print(f"✅ Profil gespeichert: {current_user.email} -> {username} ({avatar_url})")
+    return user_dict(current_user)
+
+@app.get("/api/avatars")
+async def list_avatars():
+    return {
+        "default": AVATAR_DEFAULT,
+        "avatars": [
+            {"id": a["id"], "name": a["name"], "url": f"/avatars/{a['id']}.png"}
+            for a in AVATARS
+        ],
+    }
+
+@app.get("/avatars/{filename}")
+async def avatar_image(filename: str):
+    if not filename.endswith(".png"):
+        raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
+    avatar_id = filename[:-4]
+    if avatar_id not in _AVATAR_IDS:
+        raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
+    from fastapi.responses import Response
+    return Response(content=get_avatar_png(avatar_id), media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+@app.get("/api/friends")
+async def get_friends(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    result = await db.execute(select(FriendRequest).where(
+        FriendRequest.status == "accepted",
+        or_(FriendRequest.from_user_id == current_user.id, FriendRequest.to_user_id == current_user.id),
+    ))
+    friend_ids = set()
+    for fr in result.scalars().all():
+        friend_ids.add(fr.to_user_id if fr.from_user_id == current_user.id else fr.from_user_id)
+
+    pending_in = await db.execute(select(FriendRequest).where(
+        FriendRequest.to_user_id == current_user.id, FriendRequest.status == "pending"
+    ).order_by(FriendRequest.id.desc()))
+    incoming_rows = pending_in.scalars().all()
+    pending_out = await db.execute(select(FriendRequest).where(
+        FriendRequest.from_user_id == current_user.id, FriendRequest.status == "pending"
+    ).order_by(FriendRequest.id.desc()))
+    outgoing_rows = pending_out.scalars().all()
+
+    all_ids = set(friend_ids)
+    all_ids.update(fr.from_user_id for fr in incoming_rows)
+    all_ids.update(fr.to_user_id for fr in outgoing_rows)
+    users_by_id = {}
+    if all_ids:
+        res = await db.execute(select(User).where(User.id.in_(all_ids)))
+        users_by_id = {u.id: u for u in res.scalars().all()}
+
+    friends = [user_dict(users_by_id[i]) for i in sorted(friend_ids) if i in users_by_id]
+    incoming = []
+    for fr in incoming_rows:
+        u = users_by_id.get(fr.from_user_id)
+        if u:
+            incoming.append({"id": fr.id, "from_user": user_dict(u),
+                             "created_at": fr.created_at.isoformat() if fr.created_at else ""})
+    outgoing = []
+    for fr in outgoing_rows:
+        u = users_by_id.get(fr.to_user_id)
+        if u:
+            outgoing.append({"id": fr.id, "to_user": user_dict(u),
+                             "created_at": fr.created_at.isoformat() if fr.created_at else ""})
+    return {"friends": friends, "incoming": incoming, "outgoing": outgoing}
+
+@app.post("/api/friends/request")
+async def send_friend_request(data: FriendRequestBody, current_user: User = Depends(get_current_user),
+                              db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    username = data.username.strip().lstrip("@")
+    if not username:
+        raise HTTPException(status_code=400, detail="Bitte Username eingeben")
+    result = await db.execute(select(User).where(func.lower(User.username) == username.lower()))
+    target = result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Du kannst dir nicht selbst eine Anfrage senden")
+
+    res = await db.execute(select(FriendRequest).where(
+        or_(and_(FriendRequest.from_user_id == current_user.id, FriendRequest.to_user_id == target.id),
+            and_(FriendRequest.from_user_id == target.id, FriendRequest.to_user_id == current_user.id))
+    ).order_by(FriendRequest.id.desc()))
+    rows = res.scalars().all()
+    if any(r.status == "accepted" for r in rows):
+        raise HTTPException(status_code=400, detail="Ihr seid bereits Freunde")
+    for r in rows:
+        if r.status == "pending":
+            if r.from_user_id == target.id and r.to_user_id == current_user.id:
+                r.status = "accepted"
+                await db.commit()
+                return {"message": "Freundschaftsanfrage angenommen! Ihr seid jetzt Freunde.", "status": "accepted"}
+            raise HTTPException(status_code=400, detail="Freundschaftsanfrage wurde bereits gesendet")
+
+    if rows:
+        req = rows[0]
+        req.from_user_id = current_user.id
+        req.to_user_id = target.id
+        req.status = "pending"
+    else:
+        req = FriendRequest(from_user_id=current_user.id, to_user_id=target.id, status="pending")
+        db.add(req)
+    await db.commit()
+    return {"message": f"Freundschaftsanfrage an {target.username} gesendet.", "status": "pending"}
+
+@app.post("/api/friends/respond")
+async def respond_friend_request(data: FriendRespondBody, current_user: User = Depends(get_current_user),
+                                 db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    result = await db.execute(select(FriendRequest).where(
+        FriendRequest.id == data.request_id,
+        FriendRequest.to_user_id == current_user.id,
+        FriendRequest.status == "pending",
+    ))
+    req = result.scalar_one_or_none()
+    if not req:
+        raise HTTPException(status_code=404, detail="Anfrage nicht gefunden")
+    req.status = "accepted" if data.accept else "declined"
+    await db.commit()
+    return {"message": "Freundschaftsanfrage angenommen." if data.accept else "Freundschaftsanfrage abgelehnt.",
+            "status": req.status}
+
+@app.get("/api/chat/friends")
+async def get_friend_chat(friend_ids: str = "", current_user: User = Depends(get_current_user),
+                          db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    try:
+        raw_ids = [int(x) for x in friend_ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Ungültige Freund-ID")
+    ids, key = await _validate_friend_ids(db, current_user, raw_ids)
+    res = await db.execute(select(ChatMessage).where(ChatMessage.conversation_key == key)
+                           .order_by(ChatMessage.id.desc()).limit(200))
+    messages = list(res.scalars().all())
+    messages.reverse()
+    sender_ids = {m.sender_id for m in messages}
+    users_by_id = {}
+    if sender_ids:
+        ures = await db.execute(select(User).where(User.id.in_(sender_ids)))
+        users_by_id = {u.id: u for u in ures.scalars().all()}
+    return {"conversation_key": key, "participant_ids": [current_user.id] + ids,
+            "messages": [_format_chat_message(m, users_by_id) for m in messages]}
+
+@app.post("/api/chat/friends")
+async def send_friend_chat(data: FriendChatSend, current_user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    ids, key = await _validate_friend_ids(db, current_user, data.friend_ids)
+    msg_text = data.text.strip()
+    if not msg_text:
+        raise HTTPException(status_code=400, detail="Nachricht ist leer")
+    msg = ChatMessage(conversation_key=key, sender_id=current_user.id, text=msg_text)
+    db.add(msg)
+    await db.commit()
+    await db.refresh(msg)
+    return {"message": _format_chat_message(msg, {current_user.id: current_user}), "conversation_key": key}
+
 @app.get("/api/users/me/stats")
 async def get_user_stats(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
@@ -1782,6 +2324,132 @@ async def create_room(room_data: RoomCreate, current_user: User = Depends(get_cu
         is_guest=current_user.email.endswith("@guest.local"),
     )
     return room
+
+@app.post("/api/rooms/random")
+async def random_match(data: RandomMatchRequest, current_user: User = Depends(get_current_user)):
+    """Sucht einen offenen Random-Match-Raum oder erstellt einen neuen."""
+    keys = await store.client.keys("room:*")
+    for key in keys:
+        if not key.startswith("room:"):
+            continue
+        code = key.split(":", 1)[1]
+        room = await store.get_room_state(code)
+        if not room or not room.get("is_random"):
+            continue
+        if room.get("state", "lobby") != GameState.LOBBY:
+            continue
+        if len(room.get("players", [])) >= int(room.get("max_players", 4)):
+            continue
+        already = any(str(p.get("id", "")) == str(current_user.id) for p in room.get("players", []))
+        return {"code": code, "joined": not already, "room": room}
+
+    room_code = str(random.randint(1000, 9999))
+    while await store.get_room_state(room_code):
+        room_code = str(random.randint(1000, 9999))
+    room = await game_logic.create_room(
+        room_code=room_code,
+        host_id=str(current_user.id),
+        host_name=current_user.username,
+        max_players=data.max_players,
+        avatar_url=current_user.avatar_url,
+        rounds_limit=data.rounds_limit,
+        is_guest=current_user.email.endswith("@guest.local"),
+        random_match=True,
+    )
+    return {"code": room_code, "joined": False, "room": room}
+
+@app.post("/api/rooms/{code}/invite")
+async def invite_friend_to_room(code: str, data: RoomInviteCreate,
+                                current_user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    room = await store.get_room_state(code)
+    if not room:
+        raise HTTPException(status_code=404, detail="Raum nicht gefunden")
+    if not any(str(p.get("id", "")) == str(current_user.id) for p in room.get("players", [])):
+        raise HTTPException(status_code=403, detail="Du bist nicht in diesem Raum")
+    if room.get("state") != GameState.LOBBY:
+        raise HTTPException(status_code=400, detail="Spiel läuft bereits")
+    if not await _are_friends(db, current_user.id, data.friend_id):
+        raise HTTPException(status_code=403, detail="Du kannst nur Freunde einladen")
+    target_res = await db.execute(select(User).where(User.id == data.friend_id))
+    target = target_res.scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
+
+    existing = await db.execute(select(RoomInvite).where(
+        RoomInvite.from_user_id == current_user.id,
+        RoomInvite.to_user_id == target.id,
+        RoomInvite.room_code == code,
+        RoomInvite.status == "pending",
+    ).limit(1))
+    if existing.scalar_one_or_none():
+        return {"message": f"{target.username} wurde bereits eingeladen."}
+    invite = RoomInvite(from_user_id=current_user.id, to_user_id=target.id,
+                        room_code=code, status="pending")
+    db.add(invite)
+    await db.commit()
+    return {"message": f"Einladung an {target.username} gesendet."}
+
+@app.get("/api/invites")
+async def get_room_invites(current_user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    res = await db.execute(select(RoomInvite).where(
+        RoomInvite.to_user_id == current_user.id,
+        RoomInvite.status == "pending",
+    ).order_by(RoomInvite.id.desc()))
+    rows = res.scalars().all()
+    from_ids = {r.from_user_id for r in rows}
+    users_by_id = {}
+    if from_ids:
+        ures = await db.execute(select(User).where(User.id.in_(from_ids)))
+        users_by_id = {u.id: u for u in ures.scalars().all()}
+    invites = []
+    for inv in rows:
+        room = await store.get_room_state(inv.room_code)
+        if not room or room.get("state") != GameState.LOBBY:
+            continue
+        if len(room.get("players", [])) >= int(room.get("max_players", 4)):
+            continue
+        sender = users_by_id.get(inv.from_user_id)
+        if not sender:
+            continue
+        invites.append({
+            "id": inv.id,
+            "room_code": inv.room_code,
+            "from_user": user_dict(sender),
+            "created_at": inv.created_at.isoformat() if inv.created_at else "",
+        })
+    return {"invites": invites}
+
+@app.post("/api/invites/{invite_id}/respond")
+async def respond_room_invite(invite_id: int, data: RoomInviteRespond,
+                              current_user: User = Depends(get_current_user),
+                              db: AsyncSession = Depends(get_db)):
+    _ensure_registered(current_user)
+    res = await db.execute(select(RoomInvite).where(
+        RoomInvite.id == invite_id,
+        RoomInvite.to_user_id == current_user.id,
+        RoomInvite.status == "pending",
+    ))
+    invite = res.scalar_one_or_none()
+    if not invite:
+        raise HTTPException(status_code=404, detail="Einladung nicht gefunden")
+    if not data.accept:
+        invite.status = "declined"
+        await db.commit()
+        return {"message": "Einladung abgelehnt."}
+    room = await store.get_room_state(invite.room_code)
+    if not room:
+        raise HTTPException(status_code=400, detail="Raum nicht mehr verfügbar")
+    if room.get("state") != GameState.LOBBY:
+        raise HTTPException(status_code=400, detail="Spiel läuft bereits")
+    if len(room.get("players", [])) >= int(room.get("max_players", 4)):
+        raise HTTPException(status_code=400, detail="Raum ist voll")
+    invite.status = "accepted"
+    await db.commit()
+    return {"message": "Einladung angenommen!", "room_code": invite.room_code}
 
 @app.get("/api/rooms/{code}")
 async def get_room(code: str, current_user: User = Depends(get_current_user)):
@@ -1871,6 +2539,12 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
 
                 elif event == "next_round":
                     await game_logic.skip_result(room_code)
+
+                elif event == "chat":
+                    chat_text = str(data.get("message", "")).strip()[:500]
+                    if chat_text:
+                        chat_msg = await game_logic.add_chat_message(room_code, player_id, player_name, chat_text)
+                        await manager.send_to_room(room_code, {"event": "chat", **chat_msg})
 
                 elif event == "ping":
                     await manager.send_to_player(room_code, player_id, {"event": "pong"})

@@ -7,6 +7,12 @@ var _players_box: VBoxContainer
 var _status: Label
 var _start_button: Button
 var _leave_button: Button
+var _invite_button: Button
+var _invite_panel: VBoxContainer
+var _friends_option: OptionButton
+var _invite_send_button: Button
+var _friends_cache: Array = []
+var _invite_busy := false
 
 func _ready() -> void:
 	_build_ui()
@@ -86,6 +92,24 @@ func _build_ui() -> void:
 	_leave_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_leave_button.pressed.connect(_on_leave_pressed)
 	row.add_child(_leave_button)
+
+	_invite_button = UI.button_secondary("👥 Freunde einladen", 24)
+	_invite_button.pressed.connect(_on_invite_pressed)
+	_invite_button.visible = not Global.is_guest()
+	outer.add_child(_invite_button)
+
+	_invite_panel = VBoxContainer.new()
+	_invite_panel.add_theme_constant_override("separation", 8)
+	_invite_panel.visible = false
+	outer.add_child(_invite_panel)
+	_friends_option = OptionButton.new()
+	_friends_option.add_theme_font_size_override("font_size", 22)
+	_friends_option.custom_minimum_size = Vector2(0, 62)
+	_friends_option.focus_mode = Control.FOCUS_NONE
+	_invite_panel.add_child(_friends_option)
+	_invite_send_button = UI.button("Einladung senden", 24)
+	_invite_send_button.pressed.connect(_on_invite_send_pressed)
+	_invite_panel.add_child(_invite_send_button)
 
 	_status = UI.label("", 22, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -178,6 +202,65 @@ func _render_room() -> void:
 func _on_start_pressed() -> void:
 	Global.send_ws({"event": "start_game"})
 	_set_status("Spiel wird gestartet...")
+
+func _on_invite_pressed() -> void:
+	_invite_panel.visible = not _invite_panel.visible
+	if not _invite_panel.visible:
+		return
+	_set_status("Freunde werden geladen...")
+	Global.http(HTTPClient.METHOD_GET, "/api/friends", null, _on_friends_for_invite)
+
+func _on_friends_for_invite(_result: int, code: int, text: String) -> void:
+	if code != 200:
+		_set_status(_error_text(code, text), UI.RED)
+		return
+	var data = JSON.parse_string(text)
+	if not (data is Dictionary):
+		return
+	_friends_cache = data.get("friends", [])
+	_friends_option.clear()
+	if _friends_cache.is_empty():
+		_friends_option.add_item("Keine Freunde vorhanden")
+		_friends_option.disabled = true
+		_invite_send_button.disabled = true
+		_set_status("Füge zuerst Freunde hinzu.", UI.GOLD)
+		return
+	_friends_option.disabled = false
+	_invite_send_button.disabled = false
+	for i in _friends_cache.size():
+		var f: Dictionary = _friends_cache[i]
+		_friends_option.add_item(str(f.get("username", "?")), i)
+	_set_status("Freund auswählen und einladen.", UI.MUTED)
+
+func _on_invite_send_pressed() -> void:
+	if _invite_busy or _friends_cache.is_empty():
+		return
+	var idx := _friends_option.selected
+	if idx < 0 or idx >= _friends_cache.size():
+		return
+	var friend_id := int(_friends_cache[idx].get("id", 0))
+	_invite_busy = true
+	_invite_send_button.disabled = true
+	var code_str := str(Global.room.get("code", Global.room_code))
+	Global.http(HTTPClient.METHOD_POST, "/api/rooms/%s/invite" % code_str,
+		{"friend_id": friend_id}, _on_invite_send_result)
+
+func _on_invite_send_result(_result: int, code: int, text: String) -> void:
+	_invite_busy = false
+	_invite_send_button.disabled = false
+	if code == 200:
+		var data = JSON.parse_string(text)
+		_set_status("✅ " + str(data.get("message", "Einladung gesendet.")) if data is Dictionary else "✅ Gesendet.", UI.GREEN)
+	else:
+		_set_status(_error_text(code, text), UI.RED)
+
+func _error_text(code: int, text: String) -> String:
+	var data = JSON.parse_string(text)
+	if data is Dictionary and data.has("detail"):
+		if data["detail"] is String:
+			return "❌ " + str(data["detail"])
+		return "❌ Ungültige Eingabe"
+	return "❌ Fehler " + str(code)
 
 func _on_leave_pressed() -> void:
 	Global.send_ws({"event": "leave_room"})
