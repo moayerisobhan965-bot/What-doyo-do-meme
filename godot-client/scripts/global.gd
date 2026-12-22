@@ -9,10 +9,10 @@ signal ws_error(message: String)
 # ═══════════════════════════════════════════════════════════════
 # SERVER-KONFIGURATION
 # - Fester öffentlicher Server (aus jedem Netzwerk erreichbar):
-#   https://python-sig-cove-departmental.trycloudflare.com
+#   https://whatmeme.duckdns.org
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
-const DEFAULT_API_BASE := "https://python-sig-cove-departmental.trycloudflare.com"
+const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
 const VERSION := "5.0.0"
 const SESSION_PATH := "user://session.json"
 const IMG_POOL_SIZE := 3
