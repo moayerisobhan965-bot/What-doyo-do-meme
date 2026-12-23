@@ -15,6 +15,9 @@ on:
         options: [all, backend, web]
         default: all
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy
   cancel-in-progress: false
@@ -27,6 +30,11 @@ jobs:
     steps:
       - name: Code holen
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Git vertrauen
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Erkennen was sich geändert hat
         id: changes
@@ -41,14 +49,12 @@ jobs:
 
       - name: SSH einrichten
         env:
-          VM_HOST: ${{ secrets.VM_HOST }}
           VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
         run: |
           apt-get update -qq && apt-get install -y -qq openssh-client
           mkdir -p ~/.ssh
           printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
 
       - name: Backend deployen
         if: steps.changes.outputs.backend == 'true' || (github.event_name == 'workflow_dispatch' && inputs.target != 'web')
@@ -56,8 +62,8 @@ jobs:
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_USER: ${{ secrets.VM_USER }}
         run: |
-          scp backend/backend.py backend/requirements.txt backend/Dockerfile "$VM_USER@$VM_HOST:/home/ubuntu/backend/"
-          ssh "$VM_USER@$VM_HOST" '~/deploy.sh backend'
+          scp -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new backend/backend.py backend/requirements.txt backend/Dockerfile "$VM_USER@$VM_HOST:/home/ubuntu/backend/"
+          ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new "$VM_USER@$VM_HOST" '~/deploy.sh backend'
 
       - name: Web-Client bauen
         if: steps.changes.outputs.web == 'true' || (github.event_name == 'workflow_dispatch' && inputs.target != 'backend')
@@ -77,5 +83,5 @@ jobs:
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_USER: ${{ secrets.VM_USER }}
         run: |
-          scp -r godot-client/build/web/* "$VM_USER@$VM_HOST:/home/ubuntu/web-client/"
-          ssh "$VM_USER@$VM_HOST" '~/deploy.sh web'
+          scp -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new -r godot-client/build/web/* "$VM_USER@$VM_HOST:/home/ubuntu/web-client/"
+          ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new "$VM_USER@$VM_HOST" '~/deploy.sh web'
