@@ -228,4 +228,8 @@ func _error_text(code: int, text: String) -> String:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		_on_logout_pressed()
+		# Nicht abmelden: erstes Profil -> App beenden, sonst zurück zum Menü
+		if bool(Global.user.get("profile_completed", false)):
+			get_tree().change_scene_to_file("res://scenes/menu.tscn")
+		else:
+			get_tree().quit()

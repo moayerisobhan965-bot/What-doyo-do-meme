@@ -117,4 +117,5 @@ func _on_logout_pressed() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		_on_logout_pressed()
+		# App schließen, ohne abzumelden – Session bleibt erhalten.
+		get_tree().quit()

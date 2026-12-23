@@ -9,6 +9,7 @@ var _code_box: VBoxContainer
 var _action_button: Button
 var _confirm_code_button: Button
 var _resend_button: Button
+var _retry_button: Button
 
 var _pending_email := ""
 var _code_requested := false
@@ -19,7 +20,7 @@ var _restoring := false
 func _ready() -> void:
 	_build_ui()
 	Global.ws_message.connect(_on_ws_message)
-	if not Global.token.is_empty():
+	if Global.is_logged_in():
 		_validate_session()
 
 func _process(_delta: float) -> void:
@@ -58,6 +59,11 @@ func _build_ui() -> void:
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.custom_minimum_size = Vector2(0, 60)
 	box.add_child(_status)
+
+	_retry_button = UI.button("🔄 Anmeldung erneut prüfen", 24, UI.PANEL)
+	_retry_button.visible = false
+	_retry_button.pressed.connect(_on_retry_session_pressed)
+	box.add_child(_retry_button)
 
 	# Schritt 1: E-Mail eingeben
 	_login_box = VBoxContainer.new()
@@ -122,8 +128,19 @@ func _validate_session() -> void:
 	_busy = true
 	_login_box.visible = false
 	_code_box.visible = false
+	_retry_button.visible = false
 	_set_status("Anmeldung wird wiederhergestellt...")
 	Global.http(HTTPClient.METHOD_GET, "/api/users/me", null, _on_me_result)
+
+func _on_retry_session_pressed() -> void:
+	if _busy:
+		return
+	if Global.is_logged_in():
+		_validate_session()
+	else:
+		_retry_button.visible = false
+		_login_box.visible = true
+		_set_status("")
 
 func _on_me_result(_result: int, code: int, text: String) -> void:
 	_restoring = false
@@ -134,11 +151,19 @@ func _on_me_result(_result: int, code: int, text: String) -> void:
 			Global.update_user(data)
 			_route_after_login(false)
 			return
-	Global.logout()
-	_login_box.visible = true
+	if code == 401 or code == 403:
+		Global.logout()
+		_retry_button.visible = false
+		_login_box.visible = true
+		_code_box.visible = false
+		_action_button.disabled = false
+		_set_status("Bitte melde dich erneut an.", UI.GOLD)
+		return
+	# Netzwerkfehler: Session bleibt gespeichert, erneuter Versuch möglich
+	_login_box.visible = false
 	_code_box.visible = false
-	_action_button.disabled = false
-	_set_status("Bitte melde dich erneut an.", UI.GOLD)
+	_retry_button.visible = true
+	_set_status("Keine Verbindung zum Server. Deine Anmeldung bleibt gespeichert – bitte erneut versuchen.", UI.GOLD)
 
 # ───────────────────────── Code anfordern ─────────────────────────
 func _on_action_pressed() -> void:
@@ -190,6 +215,7 @@ func _on_change_email_pressed() -> void:
 	_cooldown_until = 0
 	_code_box.visible = false
 	_login_box.visible = true
+	_retry_button.visible = false
 	_action_button.disabled = false
 	_code.text = ""
 	_set_status("")
@@ -213,7 +239,7 @@ func _on_code_login_result(_result: int, code: int, text: String) -> void:
 	if code == 200:
 		var data = JSON.parse_string(text)
 		if data is Dictionary and data.has("access_token"):
-			Global.set_auth(str(data["access_token"]), data.get("user", {}))
+			Global.set_auth(str(data["access_token"]), data.get("user", {}), str(data.get("refresh_token", "")))
 			_set_status("✅ Erfolgreich eingeloggt!", UI.GREEN)
 			_route_after_login(bool(data.get("needs_profile", false)))
 		else:
@@ -236,7 +262,7 @@ func _on_guest_result(_result: int, code: int, text: String) -> void:
 	if code == 200:
 		var data = JSON.parse_string(text)
 		if data is Dictionary and data.has("access_token"):
-			Global.set_auth(str(data["access_token"]), data.get("user", {}))
+			Global.set_auth(str(data["access_token"]), data.get("user", {}), str(data.get("refresh_token", "")))
 			_set_status("✅ Willkommen! Du spielst als Gast.", UI.GREEN)
 			_route_after_login(bool(data.get("needs_profile", false)))
 		else:

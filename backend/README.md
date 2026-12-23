@@ -1,19 +1,24 @@
 # 🎮 What Meme - Backend
 
 Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
-(FastAPI + PostgreSQL + Redis + WebSockets)
+(FastAPI + PostgreSQL + Redis + Keycloak + WebSockets)
 
 ## ✨ Features
 
-### 🔐 Nutzer-Konten
-- ✅ Registrierung mit E-Mail + Passwort
-- ✅ E-Mail-Verifizierung mit 6-stelligem Code (wie GitHub/Google)
-- ✅ Login mit JWT-Token
-- ✅ Passwort-Reset per E-Mail-Code
+### 🔐 Nutzer-Konten & Auth (Keycloak)
+- ✅ **Keycloak 26** (Docker) übernimmt Authentication + Authorization (OIDC, RS256-Tokens, Rollen `player`, `guest`, `admin`)
+- ✅ E-Mail-Code-Login (6-stelliger Code per SMTP) + Gast-Login
+- ✅ Dauerhaft angemeldet dank Keycloak-Refresh-Tokens bis zum expliziten Logout (`/api/auth/logout`)
 - ✅ Profil + Statistiken (Spiele, Siege, Siegquote)
-- ✅ Passwort-Hashing mit bcrypt
 - ✅ **Gast-Modus**: `POST /api/auth/guest` erstellt sofort ein spielbereites Konto
-  (`GastXXXXXX@guest.local`, verifiziert, kein Passwort nötig)
+  (`GastXXXXXX@guest.local`, verifiziert, Rolle `guest`, kein Passwort nötig)
+- ✅ Gäste dürfen nur Match-Chat – keine Freunde, Freundschaftschats oder Einladungen
+- ✅ Alte lokale HS256-Tokens (v6-Sessions) werden für die Migration weiter akzeptiert
+
+### 🗄️ Daten & Caching (Docker)
+- ✅ **PostgreSQL**: Nutzer (`users`), Spielstände (`game_history`) und Bilder (`images`, Avatare + Memes) dauerhaft in Docker-Volumes
+- ✅ **Redis**: Raum-States, Profile, Freundeslisten, Statistiken, Leaderboard, öffentliche Listen, Bild-Cache, Refresh-Token-Zuordnung und Login-Cooldowns
+- ✅ **Keycloak-DB**: eigene PostgreSQL-Instanz für Keycloak
 
 ### 🎮 Spiel-Features (kompletter Spielfluss)
 - ✅ Räume erstellen/beitreten (4-stelliger Code)
@@ -27,69 +32,81 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
 
 ### 🛠️ Tech-Stack
 - ✅ FastAPI (Python 3.11+)
-- ✅ PostgreSQL (Nutzer-DB, asyncpg)
-- ✅ Redis (Raum-States)
+- ✅ PostgreSQL (Nutzer, Scores, Bilder; asyncpg)
+- ✅ Redis (Raum-States + Cache)
+- ✅ Keycloak 26 (Authentication + Authorization)
 - ✅ WebSockets (FastAPI nativ, kein Socket.io)
-- ✅ Docker / docker-compose
-- ✅ nginx (Reverse Proxy + SSL, optional)
+- ✅ Docker Compose (`app`, `db`, `redis`, `keycloak-db`, `keycloak`)
+- ✅ Caddy als Reverse Proxy (`/keycloak/*` → Keycloak, Rest → Backend)
 
 ## 🚀 Schnellstart
 
 ```bash
-# 1. Abhängigkeiten (oder Docker)
-pip install -r requirements.txt
+# 1. .env anlegen (Werte anpassen!)
+cp ../.env.example .env
 
-# 2. PostgreSQL + Redis starten
-docker compose up -d postgres redis
-
-# 3. Backend starten
-DATABASE_URL="postgresql+asyncpg://postgres:postgrespassword@localhost:5432/whatmeme" \
-REDIS_URL="redis://localhost:6379/0" \
-JWT_SECRET_KEY="dein-langer-random-string" \
-SMTP_PASSWORD="dein_resend_api_key" \
-python3 -m uvicorn backend:app --host 0.0.0.0 --port 8000
+# 2. Kompletten Stack starten (Postgres, Redis, Keycloak + Keycloak-DB, Backend)
+docker compose up -d --build
 ```
 
-Oder komplett mit Docker: `docker compose up -d` (Port 80/443 über nginx).
+Der Keycloak-Realm `whatmeme`, die Rollen `player`/`guest`/`admin` und der
+Client `whatmeme-backend` werden beim Backend-Start automatisch erstellt.
+Avatare und Meme-Karten werden beim ersten Start in die Tabelle `images` geschrieben.
 
 ## ⚙️ Konfiguration (Umgebungsvariablen)
 
 | Variable | Beschreibung | Standard |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL-URL | `postgresql+asyncpg://postgres:postgrespassword@localhost:5432/whatmeme` |
-| `REDIS_URL` | Redis-URL | `redis://localhost:6379/0` |
-| `JWT_SECRET_KEY` | JWT-Geheimnis | `change_this...` (ändern!) |
-| `SMTP_PASSWORD` | Resend API-Key | leer = Entwicklungsmodus (Codes ins Log) |
-| `SMTP_FROM` | Absender-E-Mail | `noreply@whatmeme.de` |
+| `DB_PASS` | PostgreSQL-Passwort für docker-compose | `change_this_db_password` |
+| `REDIS_URL` | Redis-URL | `redis://redis:6379/0` |
+| `JWT_SECRET_KEY` | Geheimnis für interne Verschlüsselung / Legacy-Tokens | `change_this...` (ändern!) |
+| `KEYCLOAK_ENABLED` | Keycloak aktiv (`1`) oder lokaler Fallback (`0`) | `1` |
+| `KEYCLOAK_URL` | Interne Keycloak-URL | `http://keycloak:8080/keycloak` |
+| `KEYCLOAK_PUBLIC_URL` | Öffentliche Keycloak-URL (Issuer-Basis) | `https://whatmeme.duckdns.org/keycloak` |
+| `KEYCLOAK_REALM` | Realm | `whatmeme` |
+| `KEYCLOAK_CLIENT_ID` | Client-ID | `whatmeme-backend` |
+| `KEYCLOAK_CLIENT_SECRET` | Client-Secret | leer (setzen!) |
+| `KEYCLOAK_ADMIN_USERNAME` / `KEYCLOAK_ADMIN_PASSWORD` | Keycloak-Admin | `admin` / leer (setzen!) |
+| `KEYCLOAK_DB_PASS` | Passwort der Keycloak-Postgres-DB | leer (setzen!) |
+| `SMTP_HOST` / `SMTP_PORT` | SMTP-Server (z. B. Brevo) | `smtp.gmail.com` / `587` |
+| `SMTP_USER` / `SMTP_PASSWORD` | SMTP-Zugang | leer |
+| `SMTP_FROM` / `SMTP_FROM_NAME` | Absender | `SMTP_USER` / `What Meme` |
 | `WIN_SCORE` | Punkte zum Sieg | `5` |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Token-Gültigkeit | `720` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access-Token-Gültigkeit | `60` |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh-Token-Gültigkeit | `3650` |
 | `DEV_CODE_RETURN` | `1` = Codes in API-Antwort (nur Tests!) | `0` |
-| `GOOGLE_CLIENT_ID` | Google OAuth Client-ID | leer = Mock-Modus |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth Client-Secret | leer = Mock-Modus |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Legacy Google OAuth | leer |
 
-> ⚠️ Ohne `SMTP_PASSWORD` werden E-Mail-Codes nur ins Server-Log geschrieben
-> (Entwicklungsmodus). Mit Resend-Key werden echte E-Mails versendet.
+> ⚠️ Ohne SMTP-Zugang können keine E-Mail-Codes versendet werden. In Produktion
+> muss `SMTP_PASSWORD` gesetzt sein; `DEV_CODE_RETURN` bleibt `0`.
 
 ## 🔌 API
 
 ### REST
 ```
 GET  /health
-POST /api/auth/register        {email, username, password}
-POST /api/auth/login           {email, password}
-POST /api/auth/guest           {} → sofort spielbereites Gast-Konto (Version 3)
+POST /api/auth/guest           {} → sofort spielbereites Gast-Konto (Rolle guest)
+POST /api/auth/email-code/request {email} → sendet 6-stelligen Code, legt Konto bei Bedarf an
+POST /api/auth/login-code      {email, code} → Keycloak-Tokens (Access + Refresh)
+POST /api/auth/refresh         {refresh_token} → neue Keycloak-Tokens
+POST /api/auth/logout          {refresh_token} → Keycloak-Sitzung + Redis-Eintrag löschen
 POST /api/auth/verify-email    {token}
 POST /api/auth/forgot-password {email}
 POST /api/auth/reset-password  {token, new_password}
-GET  /api/auth/google/url?port=8123      Google-Login starten
+GET  /api/auth/google/url?port=8123      Google-Login starten (Legacy)
 POST /api/auth/google/callback  {code, state, port}
 GET  /api/users/me             (Bearer-Token)
-GET  /api/users/me/stats       (Bearer-Token)
+GET  /api/users/me/stats       (Bearer-Token, aus PostgreSQL, in Redis gecacht)
+GET  /api/leaderboard          Bestenliste (PostgreSQL + Redis-Cache)
+GET  /api/friends              (nur player/admin, Gäste erhalten 403)
 POST /api/rooms                {max_players: 2-10, rounds_limit: 0|5|10|20} → 4-stelliger Code
 GET  /api/rooms/{code}
-GET  /api/memes                Meme-Liste (mit Namen)
-GET  /api/captions             Textkarten
-GET  /meme-images/{id}.png     Meme-Bilder (generiert)
+GET  /api/memes                Meme-Liste (mit Namen, Redis-Cache)
+GET  /api/captions             Textkarten (Redis-Cache)
+GET  /api/avatars              Avatar-Liste (Redis-Cache)
+GET  /avatars/{id}.png         Avatare aus Redis/PostgreSQL
+GET  /meme-images/{id}.png     Meme-Bilder aus Redis/PostgreSQL
 ```
 
 ### 🔵 Google-Login (Ablauf)

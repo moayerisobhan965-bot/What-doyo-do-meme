@@ -13,8 +13,9 @@ signal ws_error(message: String)
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
 const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
-const VERSION := "6.0.0"
+const VERSION := "7.0.0"
 const SESSION_PATH := "user://session.json"
+const WEB_SESSION_KEY := "whatmeme_session"
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
 const HTTP_TIMEOUT := 15.0
@@ -24,6 +25,7 @@ var WS_BASE: String
 
 # Auth
 var token := ""
+var refresh_token := ""
 var user: Dictionary = {}
 var stats: Dictionary = {}
 
@@ -42,6 +44,12 @@ var _http: HTTPRequest
 var _queue: Array[Dictionary] = []
 var _current: Dictionary = {}
 var _busy := false
+var _refreshing := false
+var _refresh_original: Dictionary = {}
+var _refresh_original_result := 0
+var _refresh_original_code := 0
+var _refresh_original_body := PackedByteArray()
+var _session_epoch := 0
 
 # Bild-Warteschlange (mehrere parallele Downloads für flüssiges Laden)
 var _img_requests: Array[HTTPRequest] = []
@@ -76,14 +84,16 @@ func _ready() -> void:
 		_img_requests.append(req)
 
 func is_logged_in() -> bool:
-	return not token.is_empty()
+	return not token.is_empty() or not refresh_token.is_empty()
 
 func is_guest() -> bool:
 	# Gast-Konten haben immer eine @guest.local E-Mail-Adresse
 	return str(user.get("email", "")).ends_with("@guest.local")
 
-func set_auth(tok: String, u: Dictionary) -> void:
+func set_auth(tok: String, u: Dictionary, refresh_tok: String = "") -> void:
 	token = tok
+	if refresh_tok != "":
+		refresh_token = refresh_tok
 	user = u
 	player_id = str(int(u.get("id", 0)))
 	save_session()
@@ -93,45 +103,125 @@ func update_user(u: Dictionary) -> void:
 	player_id = str(int(u.get("id", 0)))
 	save_session()
 
+# ─────────────────── Persistente Session (Web + App) ───────────────────
+func _web_storage_get(key: String) -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var js := "window.localStorage.getItem(%s) || ''" % JSON.stringify(key)
+	var value = JavaScriptBridge.eval(js, true)
+	if value == null:
+		return ""
+	return str(value)
+
+func _web_storage_set(key: String, value: String) -> void:
+	if not OS.has_feature("web"):
+		return
+	var js := "window.localStorage.setItem(%s, %s)" % [JSON.stringify(key), JSON.stringify(value)]
+	JavaScriptBridge.eval(js, true)
+
+func _web_storage_remove(key: String) -> void:
+	if not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("window.localStorage.removeItem(%s)" % JSON.stringify(key), true)
+
+func _session_json() -> String:
+	return JSON.stringify({
+		"access_token": token,
+		"refresh_token": refresh_token,
+		"user": user,
+	})
+
 func save_session() -> void:
-	if token.is_empty():
+	if token.is_empty() and refresh_token.is_empty():
 		clear_session()
+		return
+	var text := _session_json()
+	if OS.has_feature("web"):
+		# localStorage überlebt Browser-Neustarts zuverlässig (bis zum Abmelden).
+		_web_storage_set(WEB_SESSION_KEY, text)
 		return
 	var f := FileAccess.open(SESSION_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"access_token": token, "user": user}))
+		f.store_string(text)
+		f.flush()
+
+func _parse_session_text(text: String) -> bool:
+	if text.strip_edges() == "":
+		return false
+	var data = JSON.parse_string(text)
+	if not (data is Dictionary):
+		return false
+	var access := str(data.get("access_token", ""))
+	var refresh := str(data.get("refresh_token", ""))
+	if access == "" and refresh == "":
+		return false
+	token = access
+	refresh_token = refresh
+	user = data.get("user", {}) if data.get("user") is Dictionary else {}
+	player_id = str(int(user.get("id", 0)))
+	return true
 
 func load_session() -> bool:
-	if not FileAccess.file_exists(SESSION_PATH):
-		return false
-	var f := FileAccess.open(SESSION_PATH, FileAccess.READ)
-	if f == null:
-		return false
-	var data = JSON.parse_string(f.get_as_text())
-	if data is Dictionary and str(data.get("access_token", "")) != "":
-		token = str(data["access_token"])
-		user = data.get("user", {}) if data.get("user") is Dictionary else {}
-		player_id = str(int(user.get("id", 0)))
-		return true
+	if OS.has_feature("web"):
+		if _parse_session_text(_web_storage_get(WEB_SESSION_KEY)):
+			return true
+	if FileAccess.file_exists(SESSION_PATH):
+		var f := FileAccess.open(SESSION_PATH, FileAccess.READ)
+		if f != null and _parse_session_text(f.get_as_text()):
+			return true
 	return false
 
 func clear_session() -> void:
+	if OS.has_feature("web"):
+		_web_storage_remove(WEB_SESSION_KEY)
 	if FileAccess.file_exists(SESSION_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SESSION_PATH))
 
-func logout() -> void:
-	close_ws()
+func _clear_auth_state() -> void:
 	token = ""
+	refresh_token = ""
 	user = {}
 	stats = {}
+	player_id = ""
 	room = {}
 	room_code = ""
 	last_error = ""
 	clear_session()
 
+func _send_logout_request(refresh_tok: String) -> void:
+	if refresh_tok == "":
+		return
+	var req := HTTPRequest.new()
+	req.timeout = 8.0
+	add_child(req)
+	req.request_completed.connect(_on_logout_request_done.bind(req))
+	var body := JSON.stringify({"refresh_token": refresh_tok})
+	var err := req.request(API_BASE + "/api/auth/logout",
+		PackedStringArray(["Content-Type: application/json"]), HTTPClient.METHOD_POST, body)
+	if err != OK:
+		req.queue_free()
+
+func _on_logout_request_done(_result: int, _code: int, _headers: PackedStringArray,
+		_body: PackedByteArray, req: HTTPRequest) -> void:
+	if is_instance_valid(req):
+		req.queue_free()
+
+func logout() -> void:
+	var old_refresh := refresh_token
+	close_ws()
+	_session_epoch += 1
+	_clear_auth_state()
+	_queue.clear()
+	_refresh_original = {}
+	# Serverseitig die Keycloak-Sitzung beenden (Refresh-Token widerrufen).
+	_send_logout_request(old_refresh)
+
 # ─────────────────────────── HTTP ───────────────────────────
 func http(method: int, path: String, body: Variant = null, cb: Callable = Callable()) -> void:
-	_queue.append({"method": method, "path": path, "body": body, "cb": cb})
+	_queue.append({
+		"method": method, "path": path, "body": body, "cb": cb,
+		"epoch": _session_epoch,
+	})
 	_drain_queue()
 
 func _drain_queue() -> void:
@@ -139,23 +229,99 @@ func _drain_queue() -> void:
 		return
 	_busy = true
 	_current = _queue.pop_front()
+	if int(_current.get("epoch", _session_epoch)) != _session_epoch:
+		_busy = false
+		_current = {}
+		_drain_queue()
+		return
+	_send_current()
+
+func _send_current() -> void:
 	var headers := PackedStringArray(["Content-Type: application/json"])
-	if not token.is_empty():
+	if not bool(_current.get("no_auth", false)) and not token.is_empty():
 		headers.append("Authorization: Bearer " + token)
 	var body_str := ""
-	if _current["body"] != null:
+	if _current.get("body", null) != null:
 		body_str = JSON.stringify(_current["body"])
-	var err := _http.request(API_BASE + _current["path"], headers, _current["method"], body_str)
+	var err := _http.request(
+		API_BASE + str(_current.get("path", "")),
+		headers,
+		int(_current.get("method", HTTPClient.METHOD_GET)),
+		body_str,
+	)
 	if err != OK:
 		_finish_http(err, 0, PackedStringArray(), PackedByteArray())
 
-func _on_http_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	_finish_http(result, code, _headers, body)
+func _on_http_done(result: int, code: int, headers: PackedStringArray, body: PackedByteArray) -> void:
+	if _refreshing:
+		_handle_refresh_done(result, code, body)
+		return
+	var req: Dictionary = _current
+	var path := str(req.get("path", ""))
+	if code == 401 and not bool(req.get("_auth_retried", false)) \
+			and not refresh_token.is_empty() and not path.begins_with("/api/auth/"):
+		req["_auth_retried"] = true
+		_start_refresh(req, result, code, body)
+		return
+	_finish_http(result, code, headers, body)
+
+func _start_refresh(original: Dictionary, orig_result: int, orig_code: int, orig_body: PackedByteArray) -> void:
+	_refreshing = true
+	_refresh_original = original
+	_refresh_original_result = orig_result
+	_refresh_original_code = orig_code
+	_refresh_original_body = orig_body
+	var body_str := JSON.stringify({"refresh_token": refresh_token})
+	var err := _http.request(
+		API_BASE + "/api/auth/refresh",
+		PackedStringArray(["Content-Type: application/json"]),
+		HTTPClient.METHOD_POST,
+		body_str,
+	)
+	if err != OK:
+		_handle_refresh_done(err, 0, PackedByteArray())
+
+func _handle_refresh_done(result: int, code: int, body: PackedByteArray) -> void:
+	_refreshing = false
+	var original: Dictionary = _refresh_original
+	_refresh_original = {}
+	if original.is_empty() or int(original.get("epoch", _session_epoch)) != _session_epoch:
+		_busy = false
+		_current = {}
+		_drain_queue()
+		return
+	if result == OK and code == 200:
+		var data = JSON.parse_string(body.get_string_from_utf8())
+		if data is Dictionary and data.has("access_token"):
+			token = str(data["access_token"])
+			if str(data.get("refresh_token", "")) != "":
+				refresh_token = str(data["refresh_token"])
+			if data.get("user") is Dictionary:
+				user = data["user"]
+				player_id = str(int(user.get("id", 0)))
+			save_session()
+			original["_auth_retried"] = true
+			_current = original
+			_send_current()
+			return
+	if result == OK and (code == 400 or code == 401 or code == 403):
+		# Refresh-Token ungültig/abgelaufen -> Sitzung wirklich beendet
+		_clear_auth_state()
+		_current = original
+		_finish_http(_refresh_original_result, _refresh_original_code,
+			PackedStringArray(["Content-Type: application/json"]), _refresh_original_body)
+		return
+	# Netzwerk-/Serverfehler: Session nicht löschen, Aufrufer bekommt "keine Verbindung"
+	_current = original
+	_finish_http(ERR_CONNECTION_ERROR, 0, PackedStringArray(), PackedByteArray())
 
 func _finish_http(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
 	_busy = false
 	var req: Dictionary = _current
 	_current = {}
+	if int(req.get("epoch", _session_epoch)) != _session_epoch:
+		_drain_queue()
+		return
 	var text := body.get_string_from_utf8()
 	var cb: Callable = req.get("cb", Callable())
 	if cb.is_valid():

@@ -3,9 +3,12 @@ What Meme Backend - Vollständiges Backend in einer Datei
 FastAPI + WebSockets + E-Mail System wie bei GitHub/Google
 GEFIXT - funktioniert mit Godot 4.7 Client, Web und Mobile
 """
+import base64
+import hashlib
 import json
 import os
 import random
+import time
 import asyncio
 import secrets
 import re
@@ -21,15 +24,16 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, func, select, delete, text, or_, and_
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, LargeBinary, func, select, delete, text, or_, and_
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
 from jose import JWTError, jwt
+from cryptography.fernet import Fernet, InvalidToken
 import aiohttp
 import aiosmtplib
 from redis import asyncio as aioredis
@@ -39,7 +43,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "6.0.0"
+    VERSION = "7.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -49,8 +53,23 @@ class Settings:
     REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "change_this_to_a_very_long_random_string")
     JWT_ALGORITHM = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "720"))
-    REFRESH_TOKEN_EXPIRE_DAYS = 30
+    # Access-Token nur noch kurzlebig; die dauerhafte Anmeldung läuft über
+    # Keycloak-Refresh-Tokens, bis der Nutzer auf "Abmelden" drückt.
+    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+    REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "3650"))
+    # ===== KEYCLOAK (Authentication + Authorization) =====
+    KEYCLOAK_ENABLED = os.getenv("KEYCLOAK_ENABLED", "1") == "1"
+    KEYCLOAK_URL = os.getenv("KEYCLOAK_URL", "http://keycloak:8080/keycloak").rstrip("/")
+    KEYCLOAK_PUBLIC_URL = os.getenv("KEYCLOAK_PUBLIC_URL", "https://whatmeme.duckdns.org/keycloak").rstrip("/")
+    KEYCLOAK_REALM = os.getenv("KEYCLOAK_REALM", "whatmeme")
+    KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID", "whatmeme-backend")
+    KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET", "")
+    KEYCLOAK_ADMIN_USERNAME = os.getenv("KEYCLOAK_ADMIN_USERNAME", "admin")
+    KEYCLOAK_ADMIN_PASSWORD = os.getenv("KEYCLOAK_ADMIN_PASSWORD", "")
+    KEYCLOAK_ISSUER = os.getenv(
+        "KEYCLOAK_ISSUER",
+        f"{KEYCLOAK_PUBLIC_URL}/realms/{KEYCLOAK_REALM}",
+    )
     # E-Mail: Gmail/anderer SMTP-Server ODER Resend HTTP-API
     SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
     SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
@@ -96,6 +115,8 @@ class User(Base):
     email = Column(String(255), unique=True, index=True, nullable=False)
     username = Column(String(50), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
+    keycloak_id = Column(String(64), unique=True, index=True, nullable=True)
+    keycloak_password_enc = Column(Text, nullable=True)
     is_verified = Column(Boolean, default=False, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     avatar_url = Column(String(500), nullable=True)
@@ -154,6 +175,18 @@ class RoomInvite(Base):
     status = Column(String(20), default="pending", nullable=False)  # pending / accepted / declined
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
+class ImageAsset(Base):
+    """Bilder (Avatare + Meme-Karten) dauerhaft in PostgreSQL."""
+    __tablename__ = "images"
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(120), unique=True, index=True, nullable=False)  # avatar:<id> / meme:<id>
+    kind = Column(String(30), nullable=False, index=True)              # avatar / meme
+    name = Column(String(255), nullable=True)
+    content_type = Column(String(64), nullable=False, default="image/png")
+    data = Column(LargeBinary, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
 # ===== PASSWORD HASHING (bcrypt direkt - stabil mit Python 3.14) =====
 def hash_password(password: str) -> str:
     pw = password.encode("utf-8")[:72]  # bcrypt Limit: 72 Bytes
@@ -183,6 +216,27 @@ def decode_token(token: str) -> Optional[dict]:
     try:
         return jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
     except JWTError:
+        return None
+
+# ===== VERSCHLÜSSELUNG FÜR INTERNE KEYCLOAK-PASSWÖRTER =====
+# Pro Nutzer wird in Keycloak ein zufälliges internes Passwort gesetzt, mit dem
+# das Backend über den Direct-Grant-Flow echte Keycloak-Tokens ausstellt. Das
+# Klartext-Passwort wird nicht gespeichert, sondern AES-verschlüsselt (Fernet).
+def _fernet() -> Fernet:
+    key = base64.urlsafe_b64encode(
+        hashlib.sha256(("whatmeme-keycloak:" + settings.JWT_SECRET_KEY).encode("utf-8")).digest()
+    )
+    return Fernet(key)
+
+def encrypt_secret(value: str) -> str:
+    return _fernet().encrypt(value.encode("utf-8")).decode("ascii")
+
+def decrypt_secret(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return _fernet().decrypt(value.encode("ascii")).decode("utf-8")
+    except (InvalidToken, Exception):
         return None
 
 # ===== EMAIL SERVICE (Gmail/ SMTP oder Resend API) =====
@@ -369,10 +423,14 @@ class EmailService:
 
 email_service = EmailService()
 
-# ===== REDIS WRAPPER =====
+# ===== REDIS WRAPPER (Raum-State, Sessions, Cache) =====
 class RedisStore:
     def __init__(self, url: str):
         self.client = aioredis.from_url(url, decode_responses=True)
+
+    @staticmethod
+    def _token_key(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     async def set_room_state(self, room_code: str, room: dict, ttl: int = 86400):
         await self.client.set(f"room:{room_code}", json.dumps(room), ex=ttl)
@@ -385,7 +443,67 @@ class RedisStore:
         await self.client.delete(f"room:{room_code}")
 
     async def set_refresh_token(self, token: str, user_id: int):
-        await self.client.set(f"refresh:{token}", str(user_id), ex=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+        await self.client.set(
+            f"refresh:{self._token_key(token)}",
+            str(user_id),
+            ex=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        )
+
+    async def delete_refresh_token(self, token: str):
+        if token:
+            await self.client.delete(f"refresh:{self._token_key(token)}")
+
+    # ----- JSON-Cache (Profile, Statistiken, Freunde, Leaderboard ...) -----
+    async def get_json(self, key: str) -> Optional[Any]:
+        try:
+            raw = await self.client.get(f"cache:{key}")
+            return json.loads(raw) if raw else None
+        except Exception:
+            return None
+
+    async def set_json(self, key: str, value: Any, ttl: int = 300):
+        try:
+            await self.client.set(f"cache:{key}", json.dumps(value, ensure_ascii=False), ex=ttl)
+        except Exception:
+            pass
+
+    async def delete_cache(self, *keys: str):
+        try:
+            keys = [f"cache:{k}" for k in keys if k]
+            if keys:
+                await self.client.delete(*keys)
+        except Exception:
+            pass
+
+    # ----- Binär-Cache für Bilder (Base64 in Redis) -----
+    async def get_bytes(self, key: str) -> Optional[bytes]:
+        try:
+            raw = await self.client.get(f"cache:{key}")
+            if raw:
+                return base64.b64decode(raw)
+        except Exception:
+            pass
+        return None
+
+    async def set_bytes(self, key: str, data: bytes, ttl: int = 3600):
+        try:
+            await self.client.set(f"cache:{key}", base64.b64encode(data).decode("ascii"), ex=ttl)
+        except Exception:
+            pass
+
+    # ----- Keycloak-Sub -> lokale User-ID -----
+    async def set_kc_user_id(self, kc_id: str, user_id: int):
+        try:
+            await self.client.set(f"kc:uid:{kc_id}", str(user_id), ex=3600)
+        except Exception:
+            pass
+
+    async def get_kc_user_id(self, kc_id: str) -> Optional[int]:
+        try:
+            raw = await self.client.get(f"kc:uid:{kc_id}")
+            return int(raw) if raw else None
+        except Exception:
+            return None
 
     async def set_google_state(self, state: str):
         await self.client.set(f"gstate:{state}", "1", ex=600)
@@ -404,6 +522,464 @@ class RedisStore:
         return redirect_url
 
 store = RedisStore(settings.REDIS_URL)
+
+# ===== KEYCLOAK SERVICE (OIDC / Admin REST) =====
+class KeycloakError(Exception):
+    def __init__(self, message: str, status_code: int = 503):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+class KeycloakService:
+    """Kapselt Keycloak Admin-REST, Direct-Grant-Tokens, Refresh, Logout und JWKS."""
+
+    ROLES = ("player", "guest", "admin")
+
+    def __init__(self):
+        self._admin_token: Optional[str] = None
+        self._admin_token_exp = 0.0
+        self._jwks_data: Optional[dict] = None
+        self._jwks_time = 0.0
+        self._jwks_lock = asyncio.Lock()
+        self._roles_cache: Dict[str, dict] = {}
+        self._last_ping_ok = False
+        self._last_ping_time = 0.0
+
+    def enabled(self) -> bool:
+        return bool(settings.KEYCLOAK_ENABLED)
+
+    def _url(self, path: str) -> str:
+        return f"{settings.KEYCLOAK_URL}{path}"
+
+    async def _http(self, method: str, url: str, **kwargs) -> tuple[int, str, dict, bytes]:
+        timeout = aiohttp.ClientTimeout(total=kwargs.pop("timeout", 12))
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.request(method, url, **kwargs) as resp:
+                body = await resp.read()
+                return resp.status, body.decode("utf-8", errors="replace"), dict(resp.headers), body
+
+    async def ping(self) -> bool:
+        if not self.enabled():
+            return False
+        now = time.monotonic()
+        if now - self._last_ping_time < 10:
+            return self._last_ping_ok
+        ok = False
+        try:
+            url = self._url(f"/realms/{settings.KEYCLOAK_REALM}/.well-known/openid-configuration")
+            # Über den öffentlichen Host prüfen, damit auch der Keycloak-Proxy-Pfad stimmt.
+            pub_url = f"{settings.KEYCLOAK_PUBLIC_URL}/realms/{settings.KEYCLOAK_REALM}/.well-known/openid-configuration"
+            status, _, _, _ = await self._http("GET", pub_url, timeout=4)
+            if status != 200:
+                status, _, _, _ = await self._http("GET", url, timeout=4)
+            ok = status == 200
+        except Exception:
+            ok = False
+        self._last_ping_ok = ok
+        self._last_ping_time = now
+        return ok
+
+    async def _get_admin_token(self, force: bool = False) -> str:
+        if not force and self._admin_token and time.monotonic() < self._admin_token_exp:
+            return self._admin_token
+        if not settings.KEYCLOAK_ADMIN_PASSWORD:
+            raise KeycloakError("Keycloak-Admin-Passwort ist nicht konfiguriert")
+        url = self._url("/realms/master/protocol/openid-connect/token")
+        status, text, _, _ = await self._http(
+            "POST",
+            url,
+            data={
+                "grant_type": "password",
+                "client_id": "admin-cli",
+                "username": settings.KEYCLOAK_ADMIN_USERNAME,
+                "password": settings.KEYCLOAK_ADMIN_PASSWORD,
+            },
+            timeout=10,
+        )
+        if status != 200:
+            raise KeycloakError(f"Keycloak-Admin-Login fehlgeschlagen ({status})")
+        data = json.loads(text)
+        self._admin_token = data["access_token"]
+        self._admin_token_exp = time.monotonic() + max(int(data.get("expires_in", 60)) - 15, 5)
+        return self._admin_token
+
+    async def _admin(self, method: str, path: str, payload: Any = None, ok=(200, 201, 204)):
+        """Admin-REST-Aufruf unter /admin; gibt (status, json|text, headers) zurück."""
+        url = self._url("/admin" + path)
+        for attempt in range(2):
+            token = await self._get_admin_token(force=attempt > 0)
+            kwargs: Dict[str, Any] = {"headers": {"Authorization": f"Bearer {token}"}}
+            if payload is not None:
+                kwargs["json"] = payload
+            status, text, headers, _ = await self._http(method, url, **kwargs)
+            if status == 401 and attempt == 0:
+                self._admin_token = None
+                continue
+            data = None
+            if text:
+                try:
+                    data = json.loads(text)
+                except json.JSONDecodeError:
+                    data = text
+            if ok is not None and status not in ok:
+                raise KeycloakError(f"Keycloak Admin {method} {path} -> {status}: {str(data)[:300]}")
+            return status, data, headers
+        raise KeycloakError("Keycloak Admin-Authentifizierung fehlgeschlagen")
+
+    async def ensure_setup(self):
+        """Wartet auf Keycloak und richtet Realm, Rollen und Client ein (idempotent)."""
+        if not self.enabled():
+            print("ℹ️  Keycloak ist deaktiviert (KEYCLOAK_ENABLED=0) – lokaler Auth-Fallback aktiv")
+            return
+        last_err: Optional[Exception] = None
+        for _ in range(30):
+            try:
+                await self._get_admin_token(force=True)
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                await asyncio.sleep(2)
+        if last_err is not None:
+            print(f"⚠️  Keycloak nicht erreichbar beim Start: {last_err}")
+            return
+
+        realm = settings.KEYCLOAK_REALM
+        realm_rep = {
+            "realm": realm,
+            "enabled": True,
+            "displayName": "What Meme",
+            "sslRequired": "none",
+            "registrationAllowed": False,
+            "loginWithEmailAllowed": True,
+            "duplicateEmailsAllowed": False,
+            "editUsernameAllowed": False,
+            "resetPasswordAllowed": False,
+            "rememberMe": True,
+            "verifyEmail": False,
+            "accessTokenLifespan": 3600,
+            "ssoSessionIdleTimeout": 315360000,
+            "ssoSessionMaxLifespan": 315360000,
+            "offlineSessionIdleTimeout": 315360000,
+            "revokeRefreshToken": False,
+        }
+        status, existing, _ = await self._admin("GET", f"/realms/{realm}", ok=None)
+        if status == 404:
+            await self._admin("POST", "/realms", realm_rep)
+            print(f"✅ Keycloak-Realm '{realm}' erstellt")
+        elif status == 200 and isinstance(existing, dict):
+            existing.update(realm_rep)
+            await self._admin("PUT", f"/realms/{realm}", existing)
+        else:
+            raise KeycloakError(f"Keycloak-Realm konnte nicht geprüft werden ({status})")
+
+        for role in self.ROLES:
+            status, _, _ = await self._admin("GET", f"/realms/{realm}/roles/{role}", ok=None)
+            if status == 404:
+                await self._admin("POST", f"/realms/{realm}/roles", {
+                    "name": role,
+                    "description": {
+                        "player": "Registrierter Spieler (Freunde, Chats, Einladungen)",
+                        "guest": "Gast (nur Match-Chat, keine Freunde)",
+                        "admin": "Administrator",
+                    }[role],
+                })
+
+        client_payload = {
+            "clientId": settings.KEYCLOAK_CLIENT_ID,
+            "name": "What Meme Backend",
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": False,
+            "secret": settings.KEYCLOAK_CLIENT_SECRET,
+            "standardFlowEnabled": False,
+            "implicitFlowEnabled": False,
+            "directAccessGrantsEnabled": True,
+            "serviceAccountsEnabled": False,
+            "fullScopeAllowed": True,
+            "attributes": {"access.token.lifespan": "3600"},
+        }
+        client_id_q = urllib.parse.quote(settings.KEYCLOAK_CLIENT_ID)
+        status, clients, _ = await self._admin(
+            "GET", f"/realms/{realm}/clients?clientId={client_id_q}", ok=None
+        )
+        if status == 200 and isinstance(clients, list) and clients:
+            cid = clients[0]["id"]
+            merged = dict(clients[0])
+            merged.update(client_payload)
+            await self._admin("PUT", f"/realms/{realm}/clients/{cid}", merged)
+        else:
+            await self._admin("POST", f"/realms/{realm}/clients", client_payload)
+        print(f"✅ Keycloak eingerichtet: Realm '{realm}', Client '{settings.KEYCLOAK_CLIENT_ID}', Rollen {', '.join(self.ROLES)}")
+
+    async def _get_role_reps(self) -> Dict[str, dict]:
+        realm = settings.KEYCLOAK_REALM
+        _, roles, _ = await self._admin("GET", f"/realms/{realm}/roles")
+        result = {}
+        for role in roles or []:
+            if role.get("name") in self.ROLES:
+                result[role["name"]] = role
+        self._roles_cache = result
+        return result
+
+    async def ensure_user(self, user: User) -> str:
+        """Legt den lokalen User in Keycloak an (oder aktualisiert ihn) und vergibt Rolle + Passwort."""
+        if not self.enabled():
+            raise KeycloakError("Keycloak ist nicht aktiviert")
+        realm = settings.KEYCLOAK_REALM
+        username = (user.email or "").strip().lower()
+        if not username:
+            raise KeycloakError("Benutzer hat keine E-Mail-Adresse")
+        stored_password = decrypt_secret(user.keycloak_password_enc)
+        password = stored_password or secrets.token_urlsafe(32)
+        password_missing = stored_password is None
+
+        kc_id = user.keycloak_id
+        kc_user = None
+        if kc_id:
+            status, data, _ = await self._admin("GET", f"/realms/{realm}/users/{kc_id}", ok=None)
+            if status == 200 and isinstance(data, dict):
+                kc_user = data
+            else:
+                kc_id = None
+        if kc_user is None:
+            q = urllib.parse.quote(username)
+            _, found, _ = await self._admin(
+                "GET", f"/realms/{realm}/users?username={q}&exact=true&max=5"
+            )
+            for item in found or []:
+                if str(item.get("username", "")).lower() == username or str(item.get("email", "")).lower() == username:
+                    kc_user = item
+                    kc_id = item["id"]
+                    break
+
+        if kc_user is None:
+            status, data, headers = await self._admin(
+                "POST",
+                f"/realms/{realm}/users",
+                {
+                    "username": username,
+                    "email": username,
+                    "firstName": (user.username or "Spieler")[:60],
+                    "lastName": "Spieler",
+                    "enabled": True,
+                    "emailVerified": True,
+                    "requiredActions": [],
+                },
+                ok=(201, 409),
+            )
+            if status == 409:
+                q = urllib.parse.quote(username)
+                _, found, _ = await self._admin(
+                    "GET", f"/realms/{realm}/users?username={q}&exact=true&max=5"
+                )
+                if found:
+                    kc_user = found[0]
+                    kc_id = kc_user["id"]
+            else:
+                location = headers.get("Location") or headers.get("location") or ""
+                kc_id = location.rstrip("/").split("/")[-1] if location else None
+                if not kc_id:
+                    q = urllib.parse.quote(username)
+                    _, found, _ = await self._admin(
+                        "GET", f"/realms/{realm}/users?username={q}&exact=true&max=5"
+                    )
+                    if found:
+                        kc_user = found[0]
+                        kc_id = kc_user["id"]
+            password_missing = True
+        else:
+            # Benutzer könnte in Keycloak deaktiviert oder unverifiziert sein
+            update = dict(kc_user)
+            update["enabled"] = True
+            update["emailVerified"] = True
+            update["firstName"] = (user.username or update.get("firstName") or "Spieler")[:60]
+            await self._admin("PUT", f"/realms/{realm}/users/{kc_id}", update)
+
+        if not kc_id:
+            raise KeycloakError("Keycloak-Benutzer konnte nicht ermittelt werden")
+
+        # Rolle (Authorization): guest für @guest.local, sonst player
+        expected_role = "guest" if username.endswith("@guest.local") else "player"
+        role_reps = await self._get_role_reps()
+        desired = role_reps.get(expected_role)
+        if desired:
+            _, current_roles, _ = await self._admin(
+                "GET", f"/realms/{realm}/users/{kc_id}/role-mappings/realm"
+            )
+            current_names = {r.get("name") for r in (current_roles or [])}
+            if expected_role not in current_names:
+                await self._admin(
+                    "POST", f"/realms/{realm}/users/{kc_id}/role-mappings/realm", [desired]
+                )
+            other_role = "player" if expected_role == "guest" else "guest"
+            if other_role in current_names and role_reps.get(other_role):
+                await self._admin(
+                    "DELETE",
+                    f"/realms/{realm}/users/{kc_id}/role-mappings/realm",
+                    [role_reps[other_role]],
+                )
+
+        # Zufälliges internes Passwort nur setzen, wenn noch keins hinterlegt ist
+        if password_missing or not user.keycloak_password_enc:
+            await self._admin(
+                "PUT",
+                f"/realms/{realm}/users/{kc_id}/reset-password",
+                {"type": "password", "value": password, "temporary": False},
+            )
+            user.keycloak_password_enc = encrypt_secret(password)
+
+        user.keycloak_id = kc_id
+        return kc_id
+
+    async def issue_tokens(self, user: User, db: AsyncSession) -> dict:
+        if not self.enabled():
+            raise KeycloakError("Keycloak ist nicht aktiviert")
+        await self.ensure_user(user)
+        await db.commit()
+        password = decrypt_secret(user.keycloak_password_enc)
+        if not password:
+            raise KeycloakError("Keycloak-Passwort konnte nicht entschlüsselt werden")
+        url = self._url(f"/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/token")
+        status, text, _, _ = await self._http(
+            "POST",
+            url,
+            data={
+                "grant_type": "password",
+                "client_id": settings.KEYCLOAK_CLIENT_ID,
+                "client_secret": settings.KEYCLOAK_CLIENT_SECRET,
+                "username": (user.email or "").strip().lower(),
+                "password": password,
+                "scope": "openid profile email",
+            },
+        )
+        if status != 200:
+            print(f"❌ Keycloak Direct-Grant fehlgeschlagen für {user.email}: {status} {text[:300]}")
+            raise KeycloakError("Anmeldedienst (Keycloak) konnte keine Sitzung ausstellen", 503)
+        return json.loads(text)
+
+    async def refresh_tokens(self, refresh_token: str) -> dict:
+        if not self.enabled():
+            raise KeycloakError("Keycloak ist nicht aktiviert")
+        url = self._url(f"/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/token")
+        status, text, _, _ = await self._http(
+            "POST",
+            url,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": settings.KEYCLOAK_CLIENT_ID,
+                "client_secret": settings.KEYCLOAK_CLIENT_SECRET,
+                "refresh_token": refresh_token,
+            },
+        )
+        if status in (400, 401):
+            raise KeycloakError("Sitzung ist abgelaufen. Bitte melde dich erneut an.", 401)
+        if status != 200:
+            raise KeycloakError("Keycloak-Refresh fehlgeschlagen", 503)
+        return json.loads(text)
+
+    async def logout(self, refresh_token: str) -> None:
+        if not self.enabled() or not refresh_token:
+            return
+        url = self._url(f"/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/logout")
+        try:
+            await self._http(
+                "POST",
+                url,
+                data={
+                    "client_id": settings.KEYCLOAK_CLIENT_ID,
+                    "client_secret": settings.KEYCLOAK_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                },
+                timeout=8,
+            )
+        except Exception as e:
+            print(f"⚠️  Keycloak-Logout fehlgeschlagen: {e}")
+
+    async def _get_jwks(self, force: bool = False) -> dict:
+        now = time.monotonic()
+        async with self._jwks_lock:
+            if not force and self._jwks_data and now - self._jwks_time < 300:
+                return self._jwks_data
+            url = self._url(f"/realms/{settings.KEYCLOAK_REALM}/protocol/openid-connect/certs")
+            try:
+                status, text, _, _ = await self._http("GET", url, timeout=8)
+            except Exception as e:
+                if self._jwks_data:
+                    return self._jwks_data
+                raise KeycloakError(f"Keycloak-JWKS nicht erreichbar: {e}")
+            if status != 200:
+                if self._jwks_data:
+                    return self._jwks_data
+                raise KeycloakError(f"Keycloak-JWKS Fehler ({status})")
+            self._jwks_data = json.loads(text)
+            self._jwks_time = now
+            return self._jwks_data
+
+    async def validate_token(self, token: str) -> dict:
+        try:
+            header = jwt.get_unverified_header(token)
+        except JWTError as e:
+            raise KeycloakError(f"Ungültiges Token-Format: {e}", 401)
+        if header.get("alg") != "RS256":
+            raise KeycloakError("Ungültiger Token-Algorithmus", 401)
+        kid = header.get("kid")
+        jwks = await self._get_jwks()
+        key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+        if key is None:
+            jwks = await self._get_jwks(force=True)
+            key = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
+        if key is None:
+            raise KeycloakError("Signaturschlüssel des Tokens nicht gefunden", 401)
+        try:
+            payload = jwt.decode(
+                token,
+                key,
+                algorithms=["RS256"],
+                issuer=settings.KEYCLOAK_ISSUER,
+                options={"verify_aud": False},
+            )
+        except Exception as e:
+            raise KeycloakError(f"Token ungültig: {e}", 401)
+        aud = payload.get("aud")
+        aud_list = aud if isinstance(aud, list) else ([aud] if aud else [])
+        if settings.KEYCLOAK_CLIENT_ID not in aud_list and payload.get("azp") != settings.KEYCLOAK_CLIENT_ID:
+            raise KeycloakError("Token gehört nicht zu dieser Anwendung", 401)
+        typ = payload.get("typ")
+        if typ and str(typ).lower() != "bearer":
+            raise KeycloakError("Kein Access-Token", 401)
+        roles = (payload.get("realm_access") or {}).get("roles") or []
+        if not any(r in roles for r in self.ROLES):
+            raise KeycloakError("Keine gültige Rolle im Token", 403)
+        payload["_roles"] = roles
+        return payload
+
+keycloak = KeycloakService()
+
+async def _resolve_keycloak_user(payload: dict, db: AsyncSession) -> Optional[User]:
+    kc_id = str(payload.get("sub") or "")
+    if not kc_id:
+        return None
+    cached_uid = await store.get_kc_user_id(kc_id)
+    user: Optional[User] = None
+    if cached_uid:
+        result = await db.execute(select(User).where(User.id == cached_uid))
+        candidate = result.scalar_one_or_none()
+        if candidate and candidate.keycloak_id == kc_id:
+            user = candidate
+    if user is None:
+        result = await db.execute(select(User).where(User.keycloak_id == kc_id))
+        user = result.scalar_one_or_none()
+    if user is None:
+        email = str(payload.get("email") or "").strip().lower()
+        if email:
+            result = await db.execute(select(User).where(func.lower(User.email) == email))
+            user = result.scalar_one_or_none()
+            if user and not user.keycloak_id:
+                user.keycloak_id = kc_id
+    if user:
+        await store.set_kc_user_id(kc_id, user.id)
+    return user
 
 # ===== GAME DATEN =====
 # Beliebte Memes - Karten werden vom Backend selbst als PNG generiert (kein externer Dienst!)
@@ -764,6 +1340,52 @@ def get_avatar_png(avatar_id: str) -> bytes:
     if avatar_id not in _avatar_png_cache:
         _avatar_png_cache[avatar_id] = _make_avatar_png(avatar_id)
     return _avatar_png_cache[avatar_id]
+
+async def _seed_images():
+    """Legt alle Avatare und Meme-Karten einmalig als PNG in PostgreSQL ab."""
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(select(ImageAsset.key))
+        existing = set(res.scalars().all())
+        added = 0
+        for avatar in AVATARS:
+            key = f"avatar:{avatar['id']}"
+            if key in existing:
+                continue
+            data = await asyncio.to_thread(get_avatar_png, avatar["id"])
+            session.add(ImageAsset(
+                key=key, kind="avatar", name=avatar.get("name", avatar["id"]),
+                content_type="image/png", data=data,
+                sha256=hashlib.sha256(data).hexdigest(),
+            ))
+            added += 1
+        for meme in MEMES:
+            key = f"meme:{meme['id']}"
+            if key in existing:
+                continue
+            data = await asyncio.to_thread(get_meme_png, meme["id"])
+            session.add(ImageAsset(
+                key=key, kind="meme", name=meme.get("name", str(meme["id"])),
+                content_type="image/png", data=data,
+                sha256=hashlib.sha256(data).hexdigest(),
+            ))
+            added += 1
+        if added:
+            await session.commit()
+            print(f"🖼️  {added} Bilder in PostgreSQL gespeichert (Avatare + Memes)")
+
+async def _get_image_bytes(key: str) -> Optional[bytes]:
+    """Bild aus Redis-Cache oder PostgreSQL laden."""
+    cached = await store.get_bytes(f"image:{key}")
+    if cached:
+        return cached
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(select(ImageAsset).where(ImageAsset.key == key))
+        asset = res.scalar_one_or_none()
+    if asset is None:
+        return None
+    data = bytes(asset.data)
+    await store.set_bytes(f"image:{key}", data, ttl=3600)
+    return data
 
 CAPTIONS = [
     "Wenn du am Montag aufwachst...",
@@ -1168,11 +1790,13 @@ class GameLogic:
         total = len(room["players"])
         async with AsyncSessionLocal() as session:
             try:
+                user_ids = []
                 for p in room["players"]:
                     try:
                         uid = int(p["id"])
                     except (ValueError, TypeError):
                         continue
+                    user_ids.append(uid)
                     session.add(GameHistory(
                         user_id=uid,
                         room_code=room_code,
@@ -1181,6 +1805,11 @@ class GameLogic:
                         total_players=total,
                     ))
                 await session.commit()
+                # Redis-Caches für Statistiken und Bestenliste aktualisieren
+                await store.delete_cache(
+                    "leaderboard",
+                    *[f"stats:{uid}" for uid in user_ids],
+                )
             except Exception as e:
                 await session.rollback()
                 print(f"❌ GameHistory Fehler: {e}")
@@ -1314,9 +1943,17 @@ class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    expires_in: int = 3600
+    refresh_expires_in: int = 0
     user: Dict[str, Any]
     is_new: bool = False
     needs_profile: bool = False
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10)
+
+class LogoutRequest(BaseModel):
+    refresh_token: str = ""
 
 class EmailVerify(BaseModel):
     token: str
@@ -1420,7 +2057,22 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed BOOLEAN NOT NULL DEFAULT FALSE"
         ))
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS keycloak_id VARCHAR(64)"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS keycloak_password_enc TEXT"
+        ))
+        await conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_keycloak_id ON users (keycloak_id)"
+        ))
     print("✅ Datenbank-Tabellen erstellt/geprüft")
+    await _seed_images()
+    if settings.KEYCLOAK_ENABLED:
+        try:
+            await keycloak.ensure_setup()
+        except Exception as e:
+            print(f"⚠️  Keycloak-Setup fehlgeschlagen: {e}")
     yield
     await engine.dispose()
 
@@ -1440,6 +2092,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.exception_handler(KeycloakError)
+async def keycloak_error_handler(_request, exc: KeycloakError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 # Web-Client (WASM) komprimiert ausliefern -> deutlich schneller über den Tunnel.
 # API-Antworten werden absichtlich NICHT komprimiert (Godot HTTPRequest).
 app.add_middleware(WebClientGZipMiddleware)
@@ -1455,6 +2111,24 @@ security = HTTPBearer(auto_error=False)
 async def get_user_from_token(token: Optional[str], db: AsyncSession) -> Optional[User]:
     if not token:
         return None
+    # 1) Keycloak-JWT (RS256) validieren
+    if settings.KEYCLOAK_ENABLED:
+        header: dict = {}
+        try:
+            header = jwt.get_unverified_header(token)
+        except JWTError:
+            header = {}
+        if header.get("alg") == "RS256":
+            try:
+                payload = await keycloak.validate_token(token)
+            except KeycloakError:
+                return None
+            user = await _resolve_keycloak_user(payload, db)
+            if not user or not user.is_active:
+                return None
+            user._kc_roles = payload.get("_roles", [])
+            return user
+    # 2) Kompatibilität: alte lokale HS256-Tokens (bestehende App-Sessions)
     payload = decode_token(token)
     if not payload or payload.get("type") != "access":
         return None
@@ -1466,6 +2140,7 @@ async def get_user_from_token(token: Optional[str], db: AsyncSession) -> Optiona
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
         return None
+    user._kc_roles = ["guest"] if (user.email or "").endswith("@guest.local") else ["player"]
     return user
 
 async def get_current_user(
@@ -1533,14 +2208,53 @@ def _format_chat_message(msg: ChatMessage, users_by_id: Dict[int, User]) -> dict
     }
 
 def _ensure_registered(user: User) -> None:
+    roles = getattr(user, "_kc_roles", None)
+    if roles is not None and "guest" in roles and "player" not in roles and "admin" not in roles:
+        raise HTTPException(status_code=403, detail="Gäste können keine Freunde oder Freundschaftschats nutzen – nur den Match-Chat.")
     if user.email.endswith("@guest.local"):
         raise HTTPException(status_code=403, detail="Gäste können keine Freunde oder Freundschaftschats nutzen – nur den Match-Chat.")
+
+def _has_role(user: User, role: str) -> bool:
+    roles = getattr(user, "_kc_roles", None)
+    if roles is None:
+        return role == "admin"
+    return role in roles
+
+async def _build_token_response(db: AsyncSession, user: User, *, needs_profile: Optional[bool] = None,
+                                is_new: bool = False) -> dict:
+    """Stellt Tokens über Keycloak aus (oder lokalen Fallback, wenn Keycloak aus ist)."""
+    if keycloak.enabled():
+        tokens = await keycloak.issue_tokens(user, db)
+        access_token = tokens["access_token"]
+        refresh_token = tokens.get("refresh_token", "")
+        expires_in = int(tokens.get("expires_in", 3600))
+        refresh_expires_in = int(tokens.get("refresh_expires_in", 0))
+    else:
+        access_token = create_access_token(data={"sub": str(user.id)})
+        refresh_token = create_refresh_token(data={"sub": str(user.id)})
+        expires_in = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        refresh_expires_in = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    if refresh_token:
+        await store.set_refresh_token(refresh_token, user.id)
+    if needs_profile is None:
+        needs_profile = not bool(getattr(user, "profile_completed", False))
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+        "refresh_expires_in": refresh_expires_in,
+        "user": user_dict(user),
+        "is_new": is_new,
+        "needs_profile": needs_profile,
+    }
 
 # ===== ENDPOINTS =====
 @app.get("/health")
 async def health_check():
     db_ok = False
     redis_ok = False
+    keycloak_ok = (not settings.KEYCLOAK_ENABLED)
     try:
         async with engine.connect() as conn:
             await conn.execute(select(1))
@@ -1551,14 +2265,23 @@ async def health_check():
         redis_ok = bool(await store.client.ping())
     except Exception:
         pass
-    return {
-        "status": "healthy" if (db_ok and redis_ok) else "degraded",
+    if settings.KEYCLOAK_ENABLED:
+        try:
+            keycloak_ok = await keycloak.ping()
+        except Exception:
+            keycloak_ok = False
+    healthy = db_ok and redis_ok and keycloak_ok
+    result = {
+        "status": "healthy" if healthy else "degraded",
         "app": settings.APP_NAME,
         "version": settings.VERSION,
         "env": settings.APP_ENV,
         "database": "connected" if db_ok else "error",
         "redis": "connected" if redis_ok else "error",
     }
+    if settings.KEYCLOAK_ENABLED:
+        result["keycloak"] = "connected" if keycloak_ok else "error"
+    return result
 
 # ===== AUTH =====
 @app.post("/api/auth/register")
@@ -1592,19 +2315,10 @@ async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
     await email_service.send_verification_email(new_user.email, new_user.username, verification_code)
     print(f"📧 Verifizierungs-Code für {new_user.email}: {verification_code}")
 
-    access_token = create_access_token(data={"sub": str(new_user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(new_user.id)})
-    await store.set_refresh_token(refresh_token, new_user.id)
-
-    response = {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-        "user": user_dict(new_user),
-    }
+    result = await _build_token_response(db, new_user)
     if settings.DEV_CODE_RETURN:
-        response["dev_code"] = verification_code
-    return response
+        result["dev_code"] = verification_code
+    return result
 
 @app.post("/api/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
@@ -1633,11 +2347,7 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
     if not user.is_verified:
         raise HTTPException(status_code=400, detail="Bitte verifiziere zuerst deine E-Mail")
 
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-    await store.set_refresh_token(refresh_token, user.id)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=user_dict(user))
+    return TokenResponse(**await _build_token_response(db, user))
 
 @app.post("/api/auth/guest")
 async def guest_login(db: AsyncSession = Depends(get_db)):
@@ -1664,17 +2374,8 @@ async def guest_login(db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(new_user)
 
-    access_token = create_access_token(data={"sub": str(new_user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(new_user.id)})
-    await store.set_refresh_token(refresh_token, new_user.id)
-
     print(f"🎮 Gast-Konto erstellt: {new_user.username}")
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-        "user": user_dict(new_user),
-    }
+    return await _build_token_response(db, new_user)
 
 @app.post("/api/auth/verify-email")
 async def verify_email(data: EmailVerify, db: AsyncSession = Depends(get_db)):
@@ -1850,17 +2551,59 @@ async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get
     await db.commit()
     await db.refresh(user)
 
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-    await store.set_refresh_token(refresh_token, user.id)
-
     print(f"✅ Code-Login für {user.email}")
+    return TokenResponse(**await _build_token_response(db, user))
+
+@app.post("/api/auth/refresh", response_model=TokenResponse)
+async def refresh_session(data: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
+    """Erneuert die Keycloak-Sitzung (dauerhaft angemeldet bis zum Logout)."""
+    # Kompatibilität: alte lokale HS256-Refresh-Tokens (v6-Sessions) werden
+    # akzeptiert und in eine neue Keycloak-Sitzung überführt.
+    legacy_payload = decode_token(data.refresh_token)
+    if legacy_payload and legacy_payload.get("type") == "refresh":
+        try:
+            user_id = int(legacy_payload.get("sub"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Sitzung ist abgelaufen")
+        result = await db.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        if not user or not user.is_active:
+            raise HTTPException(status_code=401, detail="Sitzung ist abgelaufen")
+        await store.delete_refresh_token(data.refresh_token)
+        return TokenResponse(**await _build_token_response(db, user))
+
+    if not keycloak.enabled():
+        raise HTTPException(status_code=401, detail="Sitzung ist abgelaufen")
+
+    tokens = await keycloak.refresh_tokens(data.refresh_token)
+    try:
+        payload = await keycloak.validate_token(tokens["access_token"])
+    except KeycloakError as e:
+        raise HTTPException(status_code=401, detail=e.message)
+    user = await _resolve_keycloak_user(payload, db)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Sitzung ist abgelaufen")
+    user._kc_roles = payload.get("_roles", [])
+    new_refresh = tokens.get("refresh_token") or data.refresh_token
+    await store.delete_refresh_token(data.refresh_token)
+    await store.set_refresh_token(new_refresh, user.id)
     return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
+        access_token=tokens["access_token"],
+        refresh_token=new_refresh,
+        token_type="bearer",
+        expires_in=int(tokens.get("expires_in", 3600)),
+        refresh_expires_in=int(tokens.get("refresh_expires_in", 0)),
         user=user_dict(user),
         needs_profile=not bool(getattr(user, "profile_completed", False)),
     )
+
+@app.post("/api/auth/logout")
+async def logout_session(data: LogoutRequest):
+    """Beendet die Keycloak-Sitzung und entfernt den Redis-Session-Eintrag."""
+    if data.refresh_token:
+        await keycloak.logout(data.refresh_token)
+        await store.delete_refresh_token(data.refresh_token)
+    return {"message": "Erfolgreich abgemeldet"}
 
 @app.post("/api/auth/reset-password")
 async def reset_password(data: PasswordResetSchema, db: AsyncSession = Depends(get_db)):
@@ -2014,19 +2757,8 @@ async def google_callback(data: GoogleCallback, db: AsyncSession = Depends(get_d
         user.is_verified = True
         await db.commit()
 
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-    await store.set_refresh_token(refresh_token, user.id)
-
     print(f"✅ Google-Login: {email} (neu={is_new})")
-    return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-        "user": user_dict(user),
-        "is_new": is_new,
-        "needs_profile": not bool(getattr(user, "profile_completed", False)),
-    }
+    return await _build_token_response(db, user, is_new=is_new)
 
 # ===== GOOGLE LOGIN FÜR WEB-CLIENT (kein lokaler TCP-Server im Browser möglich) =====
 @app.get("/api/auth/google/web/start", response_class=HTMLResponse)
@@ -2090,14 +2822,13 @@ async def google_web_callback(state: str = "", email: str = "", code: str = "", 
         user.is_verified = True
         await db.commit()
 
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
-    await store.set_refresh_token(refresh_token, user.id)
-
+    # Achtung: Beim Keycloak-Flow könnte der Refresh-Token-Redis-Key hier
+    # erneut gesetzt werden; das ist idempotent und wird beim Logout gelöscht.
+    auth_payload = await _build_token_response(db, user, is_new=is_new)
     fragment = urllib.parse.urlencode(
         {
-            "access_token": access_token,
-            "refresh_token": refresh_token,
+            "access_token": auth_payload["access_token"],
+            "refresh_token": auth_payload["refresh_token"],
             "user": json.dumps(user_dict(user), ensure_ascii=False),
         },
         quote_via=urllib.parse.quote,
@@ -2108,7 +2839,13 @@ async def google_web_callback(state: str = "", email: str = "", code: str = "", 
 # ===== USER =====
 @app.get("/api/users/me")
 async def get_current_user_info(current_user: User = Depends(get_current_user)):
-    return user_dict(current_user)
+    cache_key = f"user:{current_user.id}"
+    cached = await store.get_json(cache_key)
+    if isinstance(cached, dict) and cached.get("id") == current_user.id:
+        return cached
+    data = user_dict(current_user)
+    await store.set_json(cache_key, data, ttl=300)
+    return data
 
 @app.put("/api/users/me/profile")
 async def update_profile(data: ProfileUpdate, current_user: User = Depends(get_current_user),
@@ -2130,18 +2867,26 @@ async def update_profile(data: ProfileUpdate, current_user: User = Depends(get_c
     current_user.profile_completed = True
     await db.commit()
     await db.refresh(current_user)
+    fresh = user_dict(current_user)
+    await store.set_json(f"user:{current_user.id}", fresh, ttl=300)
+    await store.delete_cache(f"friends:{current_user.id}", f"stats:{current_user.id}", "leaderboard")
     print(f"✅ Profil gespeichert: {current_user.email} -> {username} ({avatar_url})")
-    return user_dict(current_user)
+    return fresh
 
 @app.get("/api/avatars")
 async def list_avatars():
-    return {
+    cached = await store.get_json("public:avatars")
+    if cached:
+        return cached
+    data = {
         "default": AVATAR_DEFAULT,
         "avatars": [
             {"id": a["id"], "name": a["name"], "url": f"/avatars/{a['id']}.png"}
             for a in AVATARS
         ],
     }
+    await store.set_json("public:avatars", data, ttl=3600)
+    return data
 
 @app.get("/avatars/{filename}")
 async def avatar_image(filename: str):
@@ -2150,13 +2895,19 @@ async def avatar_image(filename: str):
     avatar_id = filename[:-4]
     if avatar_id not in _AVATAR_IDS:
         raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
-    from fastapi.responses import Response
-    return Response(content=get_avatar_png(avatar_id), media_type="image/png",
+    data = await _get_image_bytes(f"avatar:{avatar_id}")
+    if data is None:
+        data = get_avatar_png(avatar_id)
+    return Response(content=data, media_type="image/png",
                     headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/api/friends")
 async def get_friends(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     _ensure_registered(current_user)
+    cache_key = f"friends:{current_user.id}"
+    cached = await store.get_json(cache_key)
+    if isinstance(cached, dict):
+        return cached
     result = await db.execute(select(FriendRequest).where(
         FriendRequest.status == "accepted",
         or_(FriendRequest.from_user_id == current_user.id, FriendRequest.to_user_id == current_user.id),
@@ -2195,7 +2946,9 @@ async def get_friends(current_user: User = Depends(get_current_user), db: AsyncS
         if u:
             outgoing.append({"id": fr.id, "to_user": user_dict(u),
                              "created_at": fr.created_at.isoformat() if fr.created_at else ""})
-    return {"friends": friends, "incoming": incoming, "outgoing": outgoing}
+    data = {"friends": friends, "incoming": incoming, "outgoing": outgoing}
+    await store.set_json(cache_key, data, ttl=30)
+    return data
 
 @app.post("/api/friends/request")
 async def send_friend_request(data: FriendRequestBody, current_user: User = Depends(get_current_user),
@@ -2223,6 +2976,9 @@ async def send_friend_request(data: FriendRequestBody, current_user: User = Depe
             if r.from_user_id == target.id and r.to_user_id == current_user.id:
                 r.status = "accepted"
                 await db.commit()
+                await store.delete_cache(
+                    f"friends:{current_user.id}", f"friends:{target.id}", "leaderboard"
+                )
                 return {"message": "Freundschaftsanfrage angenommen! Ihr seid jetzt Freunde.", "status": "accepted"}
             raise HTTPException(status_code=400, detail="Freundschaftsanfrage wurde bereits gesendet")
 
@@ -2235,6 +2991,7 @@ async def send_friend_request(data: FriendRequestBody, current_user: User = Depe
         req = FriendRequest(from_user_id=current_user.id, to_user_id=target.id, status="pending")
         db.add(req)
     await db.commit()
+    await store.delete_cache(f"friends:{current_user.id}", f"friends:{target.id}")
     return {"message": f"Freundschaftsanfrage an {target.username} gesendet.", "status": "pending"}
 
 @app.post("/api/friends/respond")
@@ -2251,6 +3008,7 @@ async def respond_friend_request(data: FriendRespondBody, current_user: User = D
         raise HTTPException(status_code=404, detail="Anfrage nicht gefunden")
     req.status = "accepted" if data.accept else "declined"
     await db.commit()
+    await store.delete_cache(f"friends:{current_user.id}", f"friends:{req.from_user_id}")
     return {"message": "Freundschaftsanfrage angenommen." if data.accept else "Freundschaftsanfrage abgelehnt.",
             "status": req.status}
 
@@ -2291,6 +3049,10 @@ async def send_friend_chat(data: FriendChatSend, current_user: User = Depends(ge
 
 @app.get("/api/users/me/stats")
 async def get_user_stats(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    cache_key = f"stats:{current_user.id}"
+    cached = await store.get_json(cache_key)
+    if isinstance(cached, dict):
+        return cached
     result = await db.execute(
         select(GameHistory).where(GameHistory.user_id == current_user.id)
     )
@@ -2298,13 +3060,48 @@ async def get_user_stats(current_user: User = Depends(get_current_user), db: Asy
     total_games = len(games)
     total_wins = sum(1 for g in games if g.won)
     total_score = sum(g.score for g in games)
-    return {
+    data = {
         "total_games": total_games,
         "total_wins": total_wins,
         "total_score": total_score,
         "average_score": round(total_score / total_games, 2) if total_games else 0,
         "win_rate": round(total_wins / total_games * 100, 2) if total_games else 0,
     }
+    await store.set_json(cache_key, data, ttl=60)
+    return data
+
+@app.get("/api/leaderboard")
+async def get_leaderboard(db: AsyncSession = Depends(get_db)):
+    """Bestenliste – aus PostgreSQL aggregiert und in Redis gecacht."""
+    cached = await store.get_json("leaderboard")
+    if isinstance(cached, list):
+        return cached
+    result = await db.execute(
+        select(
+            User.id, User.username, User.avatar_url,
+            func.count(GameHistory.id).label("games"),
+            func.coalesce(func.sum(GameHistory.score), 0).label("total_score"),
+            func.coalesce(func.sum(func.cast(GameHistory.won, Integer)), 0).label("wins"),
+        )
+        .join(GameHistory, GameHistory.user_id == User.id)
+        .group_by(User.id, User.username, User.avatar_url)
+        .order_by(func.sum(GameHistory.score).desc(), func.count(GameHistory.id).desc())
+        .limit(50)
+    )
+    rows = result.all()
+    data = [
+        {
+            "id": row.id,
+            "username": row.username,
+            "avatar_url": row.avatar_url or f"/avatars/{AVATAR_DEFAULT}.png",
+            "games": int(row.games or 0),
+            "total_score": int(row.total_score or 0),
+            "wins": int(row.wins or 0),
+        }
+        for row in rows
+    ]
+    await store.set_json("leaderboard", data, ttl=30)
+    return data
 
 # ===== GAME REST =====
 @app.post("/api/rooms")
@@ -2460,19 +3257,30 @@ async def get_room(code: str, current_user: User = Depends(get_current_user)):
 
 @app.get("/api/memes", response_model=List[Meme])
 async def get_memes():
+    cached = await store.get_json("public:memes")
+    if isinstance(cached, list):
+        return cached
+    await store.set_json("public:memes", MEMES, ttl=3600)
     return MEMES
 
 @app.get("/meme-images/{meme_id}.png")
 async def get_meme_image(meme_id: int):
     if meme_id < 1 or meme_id > len(MEMES):
         raise HTTPException(status_code=404, detail="Meme nicht gefunden")
-    from fastapi.responses import Response
-    return Response(content=get_meme_png(meme_id), media_type="image/png",
+    data = await _get_image_bytes(f"meme:{meme_id}")
+    if data is None:
+        data = get_meme_png(meme_id)
+    return Response(content=data, media_type="image/png",
                     headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/api/captions", response_model=List[Caption])
 async def get_captions():
-    return [Caption(id=i + 1, text=t) for i, t in enumerate(CAPTIONS)]
+    cached = await store.get_json("public:captions")
+    if isinstance(cached, list):
+        return cached
+    data = [{"id": i + 1, "text": t} for i, t in enumerate(CAPTIONS)]
+    await store.set_json("public:captions", data, ttl=3600)
+    return data
 
 # ===== WEBSOCKET =====
 @app.websocket("/ws/{room_code}/{player_id}")

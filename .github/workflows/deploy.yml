@@ -62,7 +62,7 @@ jobs:
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_USER: ${{ secrets.VM_USER }}
         run: |
-          scp -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new backend/backend.py backend/requirements.txt backend/Dockerfile "$VM_USER@$VM_HOST:/home/ubuntu/backend/"
+          scp -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new backend/backend.py backend/requirements.txt backend/Dockerfile backend/docker-compose.yml "$VM_USER@$VM_HOST:/home/ubuntu/backend/"
           ssh -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new "$VM_USER@$VM_HOST" '~/deploy.sh backend'
 
       - name: Web-Client bauen
