@@ -1,0 +1,81 @@
+name: Auto-Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "godot-client/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Was deployen?"
+        type: choice
+        options: [all, backend, web]
+        default: all
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Erkennen was sich geändert hat
+        id: changes
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:
+              - "backend/**"
+            web:
+              - "godot-client/**"
+
+      - name: SSH einrichten
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          apt-get update -qq && apt-get install -y -qq openssh-client
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$VM_HOST" >> ~/.ssh/known_hosts
+
+      - name: Backend deployen
+        if: steps.changes.outputs.backend == 'true' || (github.event_name == 'workflow_dispatch' && inputs.target != 'web')
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+        run: |
+          scp backend/backend.py backend/requirements.txt backend/Dockerfile "$VM_USER@$VM_HOST:/home/ubuntu/backend/"
+          ssh "$VM_USER@$VM_HOST" '~/deploy.sh backend'
+
+      - name: Web-Client bauen
+        if: steps.changes.outputs.web == 'true' || (github.event_name == 'workflow_dispatch' && inputs.target != 'backend')
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates
+          if [ -d /root/.local/share/godot/export_templates/4.3.stable ] && [ ! -d ~/.local/share/godot/export_templates/4.3.stable ]; then
+            cp -r /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/
+          fi
+          godot --headless --path godot-client --editor --quit || true
+          mkdir -p godot-client/build/web
+          godot --headless --path godot-client --export-release "Web" "$GITHUB_WORKSPACE/godot-client/build/web/index.html"
+          ls -lh godot-client/build/web/
+
+      - name: Web-Client deployen
+        if: steps.changes.outputs.web == 'true' || (github.event_name == 'workflow_dispatch' && inputs.target != 'backend')
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+        run: |
+          scp -r godot-client/build/web/* "$VM_USER@$VM_HOST:/home/ubuntu/web-client/"
+          ssh "$VM_USER@$VM_HOST" '~/deploy.sh web'
