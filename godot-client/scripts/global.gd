@@ -13,7 +13,7 @@ signal ws_error(message: String)
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
 const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
-const VERSION := "5.0.0"
+const VERSION := "6.0.0"
 const SESSION_PATH := "user://session.json"
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
