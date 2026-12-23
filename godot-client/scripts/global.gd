@@ -13,7 +13,7 @@ signal ws_error(message: String)
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
 const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
-const VERSION := "7.0.0"
+const VERSION := "8.0.0"
 const SESSION_PATH := "user://session.json"
 const WEB_SESSION_KEY := "whatmeme_session"
 const IMG_POOL_SIZE := 3
@@ -371,7 +371,19 @@ func _finish_img(req: Dictionary, code: int, body: PackedByteArray) -> void:
 	var tex: ImageTexture = null
 	if code == 200 and body.size() > 0:
 		var img := Image.new()
-		if img.load_png_from_buffer(body) == OK:
+		var loaded := ERR_CANT_OPEN
+		# Signatur erkennen, damit nicht der falsche Decoder Fehler loggt
+		if body.size() >= 8 and body[0] == 0x89 and body[1] == 0x50 and body[2] == 0x4E and body[3] == 0x47:
+			loaded = img.load_png_from_buffer(body)
+		elif body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8:
+			loaded = img.load_jpg_from_buffer(body)
+		elif body.size() >= 12 and body[0] == 0x52 and body[1] == 0x49 and body[2] == 0x46 and body[3] == 0x46 and body[8] == 0x57 and body[9] == 0x45 and body[10] == 0x42 and body[11] == 0x50:
+			loaded = img.load_webp_from_buffer(body)
+		else:
+			loaded = img.load_png_from_buffer(body)
+			if loaded != OK:
+				loaded = img.load_jpg_from_buffer(body)
+		if loaded == OK:
 			tex = ImageTexture.create_from_image(img)
 	if tex != null:
 		texture_cache[url] = tex

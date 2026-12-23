@@ -72,6 +72,7 @@ func _build_ui() -> void:
 
 	_email = UI.line_edit("E-Mail", false)
 	_email.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_EMAIL_ADDRESS
+	_email.text_submitted.connect(_on_email_submitted)
 	_login_box.add_child(_email)
 
 	_action_button = UI.button("📧 Code per E-Mail senden", 28)
@@ -91,6 +92,7 @@ func _build_ui() -> void:
 	_code_box.add_child(UI.label("Wir haben dir einen 6-stelligen Code per E-Mail geschickt.", 22, UI.TEXT, HORIZONTAL_ALIGNMENT_CENTER))
 	_code = UI.line_edit("6-stelliger Code aus der E-Mail", false)
 	_code.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PHONE
+	_code.text_submitted.connect(_on_code_submitted)
 	_code_box.add_child(_code)
 	_confirm_code_button = UI.button("✅ Mit Code anmelden", 28)
 	_confirm_code_button.pressed.connect(_on_confirm_code_pressed)
@@ -165,14 +167,62 @@ func _on_me_result(_result: int, code: int, text: String) -> void:
 	_retry_button.visible = true
 	_set_status("Keine Verbindung zum Server. Deine Anmeldung bleibt gespeichert – bitte erneut versuchen.", UI.GOLD)
 
+func _normalize_email(raw: String) -> String:
+	var s := raw
+	for cp in [0x00A0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+			0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F,
+			0x205F, 0x3000, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD]:
+		s = s.replace(String.chr(cp), "")
+	s = s.strip_edges().to_lower()
+	var cleaned := ""
+	for i in s.length():
+		if s.unicode_at(i) > 32:
+			cleaned += s[i]
+	cleaned = cleaned.strip_edges()
+	while cleaned.ends_with(".") or cleaned.ends_with(",") or cleaned.ends_with(";"):
+		cleaned = cleaned.substr(0, cleaned.length() - 1)
+	return cleaned
+
+func _is_valid_email(email: String) -> bool:
+	if email == "" or email.length() > 254:
+		return false
+	var at := email.find("@")
+	if at <= 0 or at != email.rfind("@") or at == email.length() - 1:
+		return false
+	if email.contains(".."):
+		return false
+	var local := email.substr(0, at)
+	var domain := email.substr(at + 1)
+	if local.begins_with(".") or local.ends_with("."):
+		return false
+	if not domain.contains("."):
+		return false
+	var parts := domain.split(".", false)
+	if parts.size() < 2:
+		return false
+	var tld: String = parts[parts.size() - 1]
+	if tld.length() < 2:
+		return false
+	for part in parts:
+		if part == "" or part.begins_with("-") or part.ends_with("-"):
+			return false
+	return true
+
+func _on_email_submitted(_text: String) -> void:
+	_on_action_pressed()
+
+func _on_code_submitted(_text: String) -> void:
+	_on_confirm_code_pressed()
+
 # ───────────────────────── Code anfordern ─────────────────────────
 func _on_action_pressed() -> void:
 	if _busy or _restoring:
 		return
-	var email := _email.text.strip_edges()
-	if email == "" or not email.contains("@"):
-		_set_status("Bitte eine gültige E-Mail-Adresse eingeben.", UI.RED)
+	var email := _normalize_email(_email.text)
+	if not _is_valid_email(email):
+		_set_status("Bitte eine gültige E-Mail-Adresse eingeben (z. B. name@gmail.com).", UI.RED)
 		return
+	_email.text = email
 	_pending_email = email
 	_request_code()
 
@@ -223,8 +273,12 @@ func _on_change_email_pressed() -> void:
 func _on_confirm_code_pressed() -> void:
 	if _busy or _restoring:
 		return
-	var code_text := _code.text.strip_edges().replace(" ", "").replace("-", "")
-	if code_text.length() != 6 or not code_text.is_valid_int():
+	var code_text := ""
+	for i in _code.text.length():
+		var ch := _code.text[i]
+		if ch >= "0" and ch <= "9":
+			code_text += ch
+	if code_text.length() != 6:
 		_set_status("Bitte den 6-stelligen Code eingeben.", UI.RED)
 		return
 	_busy = true
@@ -285,6 +339,12 @@ func _detail_from(text: String) -> String:
 		if data["detail"] is String:
 			return str(data["detail"])
 		if data["detail"] is Array:
+			for item in data["detail"]:
+				if item is Dictionary:
+					var loc_text := str(item.get("loc", []))
+					var msg_text := str(item.get("msg", "")).to_lower()
+					if loc_text.contains("email") or msg_text.contains("email"):
+						return "Ungültige E-Mail-Adresse. Bitte prüfe deine Eingabe (z. B. name@gmail.com)."
 			return "Ungültige Eingabe"
 	return ""
 

@@ -14,6 +14,7 @@ import secrets
 import re
 import struct
 import zlib
+import unicodedata
 import urllib.parse
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -43,7 +44,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "7.0.0"
+    VERSION = "8.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -996,16 +997,48 @@ _POPULAR_MEME_NAMES = [
     "SWEATING MAN", "CASH MONEY", "GOOD MORNING", "ALLES GUT", "PRESS F",
 ]
 
-MEMES = [
+# Echte Meme-Vorlagen (JPEG) aus backend/meme_images + manifest.json.
+# Fallback: falls die Assets fehlen, werden weiterhin Karten generiert.
+MEME_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meme_images")
+_MEME_CACHE_VERSION = "8"
+
+def _load_real_memes():
+    manifest_path = os.path.join(MEME_ASSET_DIR, "manifest.json")
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    except Exception as e:
+        print(f"⚠️  Meme-Assets konnten nicht geladen werden ({manifest_path}): {e}")
+        return []
+    memes = []
+    for item in manifest.get("memes", []):
+        file_name = item.get("file")
+        if not file_name or not os.path.isfile(os.path.join(MEME_ASSET_DIR, file_name)):
+            continue
+        memes.append({
+            "id": int(item["id"]),
+            "url": f"/meme-images/{int(item['id'])}.png?v={_MEME_CACHE_VERSION}",
+            "width": int(item.get("width", 640)),
+            "height": int(item.get("height", 640)),
+            "name": str(item.get("name") or f"Meme {item['id']}"),
+            "file": file_name,
+            "content_type": str(item.get("content_type") or "image/jpeg"),
+        })
+    memes.sort(key=lambda m: m["id"])
+    return memes
+
+_FALLBACK_MEMES = [
     {
         "id": i + 1,
         "url": f"/meme-images/{i + 1}.png",
         "width": 400,
         "height": 400,
         "name": _POPULAR_MEME_NAMES[i],
+        "content_type": "image/png",
     }
     for i in range(len(_POPULAR_MEME_NAMES))
 ]
+MEMES = _load_real_memes() or _FALLBACK_MEMES
 
 # 5x7 Bitmap-Font für Text auf den Meme-Karten
 _FONT_5X7 = {
@@ -1188,6 +1221,24 @@ def get_meme_png(meme_id: int) -> bytes:
         _meme_png_cache[meme_id] = _make_meme_png(meme_id)
     return _meme_png_cache[meme_id]
 
+def get_meme_bytes(meme_id: int) -> bytes:
+    """Liefert das echte Meme-Bild (Fallback: generierte Karte)."""
+    meme = next((m for m in MEMES if m.get("id") == meme_id), None)
+    if meme and meme.get("file"):
+        path = os.path.join(MEME_ASSET_DIR, meme["file"])
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError:
+            pass
+    return get_meme_png(meme_id)
+
+def get_meme_content_type(meme_id: int) -> str:
+    meme = next((m for m in MEMES if m.get("id") == meme_id), None)
+    if meme and meme.get("file"):
+        return str(meme.get("content_type") or "image/jpeg")
+    return "image/png"
+
 # ===== PROFIL-AVATARE (serverseitig als PNG generiert) =====
 AVATAR_DEFAULT = "brown_man"
 AVATARS = [
@@ -1342,11 +1393,12 @@ def get_avatar_png(avatar_id: str) -> bytes:
     return _avatar_png_cache[avatar_id]
 
 async def _seed_images():
-    """Legt alle Avatare und Meme-Karten einmalig als PNG in PostgreSQL ab."""
+    """Legt Avatare + Meme-Bilder in PostgreSQL ab und aktualisiert geänderte Memes."""
     async with AsyncSessionLocal() as session:
-        res = await session.execute(select(ImageAsset.key))
-        existing = set(res.scalars().all())
+        res = await session.execute(select(ImageAsset))
+        existing = {asset.key: asset for asset in res.scalars().all()}
         added = 0
+        updated = 0
         for avatar in AVATARS:
             key = f"avatar:{avatar['id']}"
             if key in existing:
@@ -1360,18 +1412,32 @@ async def _seed_images():
             added += 1
         for meme in MEMES:
             key = f"meme:{meme['id']}"
-            if key in existing:
-                continue
-            data = await asyncio.to_thread(get_meme_png, meme["id"])
-            session.add(ImageAsset(
-                key=key, kind="meme", name=meme.get("name", str(meme["id"])),
-                content_type="image/png", data=data,
-                sha256=hashlib.sha256(data).hexdigest(),
-            ))
-            added += 1
-        if added:
+            content_type = meme.get("content_type", "image/png")
+            data = await asyncio.to_thread(get_meme_bytes, meme["id"])
+            digest = hashlib.sha256(data).hexdigest()
+            asset = existing.get(key)
+            if asset is None:
+                session.add(ImageAsset(
+                    key=key, kind="meme", name=meme.get("name", str(meme["id"])),
+                    content_type=content_type, data=data, sha256=digest,
+                ))
+                added += 1
+            elif asset.sha256 != digest or asset.content_type != content_type:
+                asset.name = meme.get("name", str(meme["id"]))
+                asset.content_type = content_type
+                asset.data = data
+                asset.sha256 = digest
+                updated += 1
+        if added or updated:
             await session.commit()
-            print(f"🖼️  {added} Bilder in PostgreSQL gespeichert (Avatare + Memes)")
+            print(f"🖼️  {added} Bilder hinzugefügt, {updated} Bilder aktualisiert (PostgreSQL)")
+        # Alte Bild-Caches (z. B. synthetische Karten) verwerfen
+        try:
+            for meme in MEMES:
+                await store.client.delete(f"cache:image:meme:{meme['id']}")
+            await store.delete_cache("public:memes")
+        except Exception as e:
+            print(f"⚠️  Bilder-Cache konnte nicht geleert werden: {e}")
 
 async def _get_image_bytes(key: str) -> Optional[bytes]:
     """Bild aus Redis-Cache oder PostgreSQL laden."""
@@ -1920,6 +1986,52 @@ async def _log_room(room_code: str, where: str):
               f"submitters={room['round_submitters']} subs={list(room['submissions'].keys())} "
               f"voters={room['round_voters']} votes={room['votes']} scores={room['scores']}")
 
+# ===== E-MAIL-NORMALISIERUNG (mobil-freundlich) =====
+_EMAIL_SPACE_CHARS = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+_EMAIL_INVISIBLE_CHARS = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
+
+def normalize_email(raw: Any) -> str:
+    """Entfernt Leer-/Unsichtbarzeichen (z. B. Android-Tastatur) und normalisiert."""
+    text = unicodedata.normalize("NFKC", str(raw or ""))
+    for ch in _EMAIL_SPACE_CHARS + _EMAIL_INVISIBLE_CHARS:
+        text = text.replace(ch, "")
+    text = "".join(text.split()).lower()
+    # Häufige Autokorrektur-Anhängsel am Ende (Punkt/Komma/Semikolon)
+    text = text.strip(".,;:")
+    return text
+
+def is_valid_email(email: str) -> bool:
+    if not email or len(email) > 254 or email.count("@") != 1:
+        return False
+    local, domain = email.rsplit("@", 1)
+    if not local or len(local) > 64 or not domain or len(domain) > 253:
+        return False
+    if ".." in email or local.startswith(".") or local.endswith("."):
+        return False
+    allowed_local = ".!#$%&'*+/=?^_`{|}~-"
+    if not all(ch.isalnum() or ch in allowed_local for ch in local):
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not label or len(label) > 63 or label.startswith("-") or label.endswith("-"):
+            return False
+        if not all(ch.isalnum() or ch == "-" for ch in label):
+            return False
+    if len(labels[-1]) < 2 or not any(ch.isalpha() for ch in labels[-1]):
+        return False
+    return True
+
+def require_valid_email(raw: Any) -> str:
+    email = normalize_email(raw)
+    if not is_valid_email(email):
+        raise HTTPException(
+            status_code=400,
+            detail="Ungültige E-Mail-Adresse. Bitte prüfe deine Eingabe (z. B. name@gmail.com).",
+        )
+    return email
+
 # ===== PYDANTIC SCHEMAS =====
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -1959,14 +2071,14 @@ class EmailVerify(BaseModel):
     token: str
 
 class EmailCodeRequest(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=320)
 
 class PasswordForgot(BaseModel):
     email: EmailStr
     email_password: Optional[str] = Field(default=None, max_length=255)
 
 class LoginCodeRequest(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=320)
     code: str = Field(..., min_length=1, max_length=20)
 
 class PasswordResetSchema(BaseModel):
@@ -2462,7 +2574,7 @@ async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(
     """Neuer Login/Registrierungs-Flow: E-Mail eingeben -> Code per E-Mail erhalten.
     Legt bei unbekannter E-Mail automatisch ein Konto an (Profil danach einrichten)."""
     raw_email = str(data.email).strip()
-    email = raw_email.lower()
+    email = require_valid_email(raw_email)
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
     if user and not user.is_active:
@@ -2471,7 +2583,7 @@ async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(
         base_name = "spieler" + secrets.token_hex(3)
         username = await _unique_username(db, base_name, email)
         user = User(
-            email=raw_email,
+            email=email,
             username=username,
             hashed_password=hash_password(secrets.token_urlsafe(16)),
             is_verified=False,
@@ -2527,7 +2639,7 @@ async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(
 @app.post("/api/auth/login-code", response_model=TokenResponse)
 async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get_db)):
     """Meldet mit E-Mail + 6-stelligem Code an, ohne das Passwort zu ändern."""
-    email = str(data.email).strip().lower()
+    email = require_valid_email(data.email)
     code = re.sub(r"[^0-9]", "", str(data.code))
     if len(code) != 6:
         raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
@@ -3269,8 +3381,8 @@ async def get_meme_image(meme_id: int):
         raise HTTPException(status_code=404, detail="Meme nicht gefunden")
     data = await _get_image_bytes(f"meme:{meme_id}")
     if data is None:
-        data = get_meme_png(meme_id)
-    return Response(content=data, media_type="image/png",
+        data = get_meme_bytes(meme_id)
+    return Response(content=data, media_type=get_meme_content_type(meme_id),
                     headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/api/captions", response_model=List[Caption])

@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application
 COPY backend.py .
+COPY meme_images ./meme_images
 
 # Create necessary directories
 RUN mkdir -p app/static/memes data/memes

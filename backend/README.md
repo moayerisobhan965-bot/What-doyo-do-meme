@@ -28,7 +28,7 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
 - ✅ 5 Punkte = Sieg (konfigurierbar über `WIN_SCORE`)
 - ✅ Automatischer Rundenfortschritt
 - ✅ Spielhistorie wird gespeichert
-- ✅ Meme-Bilder werden **vom Backend selbst generiert** (kein externer Dienst!)
+- ✅ Meme-Bilder nutzen **echte Meme-Vorlagen** (44 JPEGs in `backend/meme_images/`, ausgeliefert über `/meme-images/{id}.png`) und werden in PostgreSQL gespeichert
 
 ### 🛠️ Tech-Stack
 - ✅ FastAPI (Python 3.11+)
@@ -51,7 +51,9 @@ docker compose up -d --build
 
 Der Keycloak-Realm `whatmeme`, die Rollen `player`/`guest`/`admin` und der
 Client `whatmeme-backend` werden beim Backend-Start automatisch erstellt.
-Avatare und Meme-Karten werden beim ersten Start in die Tabelle `images` geschrieben.
+Avatare und die 44 echten Meme-Bilder aus `meme_images/` werden beim ersten Start
+(und bei Aktualisierungen) in die Tabelle `images` geschrieben.
+Meme-Vorlagen: Imgflip (`https://imgflip.com`) – siehe `backend/meme_images/manifest.json`.
 
 ## ⚙️ Konfiguration (Umgebungsvariablen)
 
