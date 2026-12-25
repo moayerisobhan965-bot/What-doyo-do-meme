@@ -1,5 +1,5 @@
 extends Control
-## Login / Registrierung nur per E-Mail-Code (kein Passwort) + Google + Gast
+## Login / Registrierung nur per E-Mail-Code (kein Passwort) + Gast
 
 var _email: LineEdit
 var _code: LineEdit
@@ -20,6 +20,9 @@ var _restoring := false
 func _ready() -> void:
 	_build_ui()
 	Global.ws_message.connect(_on_ws_message)
+	if Global.auth_notice != "":
+		_set_status(Global.auth_notice, UI.GOLD)
+		Global.auth_notice = ""
 	if Global.is_logged_in():
 		_validate_session()
 
@@ -179,8 +182,10 @@ func _normalize_email(raw: String) -> String:
 		if s.unicode_at(i) > 32:
 			cleaned += s[i]
 	cleaned = cleaned.strip_edges()
-	while cleaned.ends_with(".") or cleaned.ends_with(",") or cleaned.ends_with(";"):
+	while cleaned.length() > 0 and ".,;:".contains(cleaned.substr(cleaned.length() - 1, 1)):
 		cleaned = cleaned.substr(0, cleaned.length() - 1)
+	while cleaned.length() > 0 and ".,;:".contains(cleaned.substr(0, 1)):
+		cleaned = cleaned.substr(1)
 	return cleaned
 
 func _is_valid_email(email: String) -> bool:

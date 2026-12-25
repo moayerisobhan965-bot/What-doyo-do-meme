@@ -189,13 +189,36 @@ func _on_players_plus() -> void:
 func _on_create_pressed() -> void:
 	if _busy or _joining:
 		return
-	_rounds_limit = [5, 10, 20, 0][_rounds_option.selected]
+	_rounds_limit = _selected_rounds_limit()
 	_set_status("Raum wird erstellt...")
 	_busy = true
 	_create_button.disabled = true
 	Global.http(HTTPClient.METHOD_POST, "/api/rooms",
 		{"max_players": _player_count, "rounds_limit": _rounds_limit},
 		_on_create_result)
+
+func _selected_rounds_limit() -> int:
+	var limits := [5, 10, 20, 0]
+	var idx := _rounds_option.selected
+	if idx < 0 or idx >= limits.size():
+		return 0
+	return int(limits[idx])
+
+func _is_four_digits(code: String) -> bool:
+	if code.length() != 4:
+		return false
+	for i in code.length():
+		var ch := code[i]
+		if ch < "0" or ch > "9":
+			return false
+	return true
+
+func _reset_connect_ui() -> void:
+	_joining = false
+	_join_button.disabled = false
+	_busy = false
+	_create_button.disabled = false
+	_random_button.disabled = false
 
 func _on_create_result(_result: int, code: int, text: String) -> void:
 	_busy = false
@@ -204,7 +227,7 @@ func _on_create_result(_result: int, code: int, text: String) -> void:
 		var data = JSON.parse_string(text)
 		if data is Dictionary and data.has("code"):
 			Global.room = data
-			_joining = false
+			_set_status("Verbinde mit Raum %s..." % str(data["code"]))
 			_enter_room(str(data["code"]))
 		else:
 			_set_status("Unerwartete Server-Antwort.", UI.RED)
@@ -212,26 +235,26 @@ func _on_create_result(_result: int, code: int, text: String) -> void:
 		_set_status(_error_text(code, text), UI.RED)
 
 func _on_join_pressed() -> void:
-	if _joining:
+	if _joining or _busy:
 		return
 	var code := _code_input.text.strip_edges()
-	if code.length() != 4:
+	if not _is_four_digits(code):
 		_set_status("Bitte den 4-stelligen Code eingeben.", UI.RED)
 		return
 	_set_status("Verbinde mit Raum %s..." % code)
 	_join_button.disabled = true
-	_joining = true
 	Global.room = {}
-	Global.connect_ws(code)
+	_enter_room(code)
 
 func _on_random_pressed() -> void:
 	if _busy or _joining:
 		return
 	_busy = true
+	_rounds_limit = _selected_rounds_limit()
 	_random_button.disabled = true
 	_set_status("🎲 Random Match wird gesucht...")
 	Global.http(HTTPClient.METHOD_POST, "/api/rooms/random",
-		{"max_players": 4, "rounds_limit": 0}, _on_random_result)
+		{"max_players": _player_count, "rounds_limit": _rounds_limit}, _on_random_result)
 
 func _on_random_result(_result: int, code: int, text: String) -> void:
 	_busy = false
@@ -244,7 +267,6 @@ func _on_random_result(_result: int, code: int, text: String) -> void:
 		_set_status("Unerwartete Server-Antwort.", UI.RED)
 		return
 	var room_code := str(data["code"])
-	_joining = bool(data.get("joined", false))
 	if data.get("room") is Dictionary:
 		Global.room = data["room"]
 	else:
@@ -311,10 +333,8 @@ func _on_invite_respond_result(_result: int, code: int, text: String, accept: bo
 	if accept:
 		if data is Dictionary and data.has("room_code"):
 			_invites_panel.visible = false
-			_joining = true
 			Global.room = {}
-			Global.room_code = str(data["room_code"])
-			Global.connect_ws(Global.room_code)
+			_enter_room(str(data["room_code"]))
 		else:
 			_set_status("Unerwartete Server-Antwort.", UI.RED)
 	else:
@@ -322,15 +342,13 @@ func _on_invite_respond_result(_result: int, code: int, text: String, accept: bo
 		_load_invites()
 
 func _enter_room(code: String) -> void:
+	_joining = true
+	_join_button.disabled = true
 	Global.room_code = code
 	Global.connect_ws(code)
 
 func _on_ws_open() -> void:
-	if _joining:
-		Global.send_ws({"event": "join_room"})
-		return
-	if not Global.room.is_empty():
-		Global.send_ws({"event": "join_room"})
+	Global.send_ws({"event": "join_room"})
 
 func _on_ws_message(msg: Dictionary) -> void:
 	var event := str(msg.get("event", ""))
@@ -340,25 +358,25 @@ func _on_ws_message(msg: Dictionary) -> void:
 			_joining = false
 			get_tree().change_scene_to_file("res://scenes/lobby.tscn")
 	elif event == "error":
-		_joining = false
-		_join_button.disabled = false
-		_busy = false
+		_reset_connect_ui()
 		Global.close_ws()
+		Global.room = {}
+		Global.room_code = ""
 		_set_status("❌ " + str(msg.get("message", "Fehler")), UI.RED)
 
 func _on_ws_closed() -> void:
 	if _joining:
-		_joining = false
-		_join_button.disabled = false
+		_reset_connect_ui()
 		_set_status("❌ Verbindung geschlossen. Raum nicht gefunden?", UI.RED)
 
 func _on_ws_error(message: String) -> void:
-	_joining = false
-	_join_button.disabled = false
+	_reset_connect_ui()
 	_set_status("❌ " + message, UI.RED)
 
 func _on_menu_pressed() -> void:
 	Global.close_ws()
+	Global.room = {}
+	Global.room_code = ""
 	get_tree().change_scene_to_file("res://scenes/menu.tscn")
 
 func _set_status(text: String, color: Color = UI.MUTED) -> void:

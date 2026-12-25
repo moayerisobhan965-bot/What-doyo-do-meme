@@ -1,126 +1,129 @@
-# 🎮 What Meme - Godot Client (Godot 4.7)
+# 🎮 What Meme - Godot Client (Godot 4.7, Version 9.0.0)
 
-Multiplayer-Meme-Spiel für **Android & Desktop** - verbindet sich mit dem What-Meme-Backend.
+Multiplayer-Meme-Spiel für **Android & Web/Desktop** – verbindet sich mit dem
+What-Meme-Backend (`https://whatmeme.duckdns.org`).
 
-## 🎮 Gast-Modus (Version 3)
+## 🎮 Login & Gast-Modus
 
-Ohne Registrierung sofort spielen:
-
-1. App starten → **„Als Gast spielen (ohne Anmeldung)"** drücken
-2. Das Backend erstellt automatisch ein spielbereites Konto (`GastXXXXXX@guest.local`, sofort verifiziert)
-3. Danach ganz normal: Raum erstellen oder beitreten, spielen 🎉
-
-- Gäste werden in der Lobby mit **„🎮 Gast"** markiert
-- Gast-Konten haben keinen Login (kein Passwort) - der Fortschritt bleibt bis zum Abmelden erhalten
-- Für dauerhaftes Konto: Registrieren mit E-Mail oder Google-Login
+- **E-Mail-Code-Login**: E-Mail eingeben → 6-stelligen Code aus der E-Mail eingeben → fertig.
+  Kein Passwort nötig; das Konto wird bei Bedarf automatisch angelegt.
+- **Als Gast spielen**: erstellt sofort ein spielbereites Konto
+  (`GastXXXXXX@guest.local`, verifiziert, Rolle `guest`). Gäste können Räume
+  erstellen/beitreten, spielen und den Match-Chat nutzen – aber keine Freunde,
+  Freundschaftschats oder Raumeinladungen.
+- **Dauerhaft angemeldet**: Web speichert die Sitzung in `localStorage`
+  (`whatmeme_session`), Android in `user://session.json`. Access-Tokens werden
+  automatisch per Refresh-Token erneuert; die Sitzung endet erst mit „Abmelden".
+  Läuft die Refresh-Token ab, wird die App zur Anmeldung zurückgeleitet.
 
 ## 📱 Design
 
-- **Hochformat** (wie YouTube - kein Querformat wie bei Auto-Spielen)
+- **Hochformat** (wie YouTube – kein Querformat wie bei Auto-Spielen)
 - Große Touch-Buttons, virtuelle Tastatur, Android-Zurück-Button
-- Login mit **E-Mail + Code** ODER **Google-Konto**
-
-## 🔵 Google-Login einrichten (Backend)
-
-1. Google Cloud Console → **APIs & Dienste → Anmeldedaten → OAuth-Client-ID erstellen**
-2. Typ: **Webanwendung** (der Redirect läuft über `http://127.0.0.1:{port}/`)
-3. Backend starten mit:
-   ```bash
-   GOOGLE_CLIENT_ID="xxx.apps.googleusercontent.com" \
-   GOOGLE_CLIENT_SECRET="GOCSPX-xxx" \
-   python3 -m uvicorn backend:app --port 8000
-   ```
-4. Ohne diese Keys läuft das Backend im **Mock-Modus** (zum Testen ohne Google)
-
-> Der Client startet beim Google-Login einen **lokalen Mini-Server** (127.0.0.1:8123),
-> öffnet den Browser mit der Google-Seite und fängt den Redirect automatisch ab.
-> Es ist kein App-Plugin nötig! Funktioniert auf Android und Desktop.
+- Scrollbare Meme-/Voting-/Ergebnis-Raster für kleine Displays
+- Einheitliches dunkles UI, Punktestand immer sichtbar, Match-Chat in der Partie
 
 ## 🚀 Schnellstart
 
 1. **Godot 4.7** installieren (godotengine.org)
 2. Diesen Ordner in Godot öffnen (`project.godot` importieren)
-3. Server-Adresse anpassen (siehe unten)
-4. Backend starten → Projekt starten (F5)
+3. Starten (F5) – Server ist fest auf `https://whatmeme.duckdns.org` gesetzt
 
-## 🌐 Server-Adresse anpassen
+## 🌐 Server-Adresse
 
-In `scripts/global.gd` oben:
+In `scripts/global.gd`:
 
 ```gdscript
-const DEFAULT_API_BASE := "http://10.0.2.2:8000"
+const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
 ```
 
-| Wo läuft die App?              | Adresse                          |
-|--------------------------------|----------------------------------|
-| Android **Emulator** (PC)      | `http://10.0.2.2:8000`           |
-| Echtes Handy (gleiches WLAN)   | `http://192.168.1.50:8000` (IP des PCs) |
-| Produktion (Domain + HTTPS)    | `https://whatmeme.de`            |
+Für lokale Tests kann die Adresse per Umgebungsvariable überschrieben werden:
 
-> 💡 Tipp: Der PC und das Handy müssen im selben WLAN sein.
-> Die PC-IP bekommst du mit `ip a` (Linux) oder `ipconfig` (Windows).
+```bash
+WM_API_BASE=http://localhost:8000 godot --headless ...
+```
 
-## 📱 Android-APK bauen
+## 📱 Android-Export
 
 1. In Godot: **Editor → Manage Export Templates** → Android-Templates herunterladen
-2. **Project → Export...** → Preset "Android" ist bereits angelegt
+2. **Project → Export...** → Preset „Android" ist bereits konfiguriert
+   (`version/code=9`, `version/name="9.0.0"`, signiert mit `release.keystore`)
 3. Android SDK-Pfad setzen (Editor Settings → Export → Android)
-4. Export drücken → `build/whatmeme.apk`
+4. Exportieren → `build/whatmeme.aab` (bzw. APK)
 
 Das Preset hat bereits:
 - ✅ Internet-Berechtigung (`permissions/internet=true`)
-- ✅ Hochformat (Portrait, wie YouTube)
+- ✅ Hochformat (Portrait)
 - ✅ Immersive Mode (volle Bildschirmfläche)
 - ✅ arm64-Unterstützung
 
-## 🎮 Spielablauf
+## 🎮 Spielablauf (v9)
 
-1. **Login/Registrieren** - E-Mail-Code (wie bei GitHub) oder **mit Google anmelden**
-2. **Spiel erstellen**: Spieler-Anzahl (2-10) + Runden wählen (5, 10, 20 oder Unbegrenzt)
-3. **Raum erstellen** oder mit 4-stelligem **Code beitreten**
-4. **Lobby** - Freunde einladen, Host startet das Spiel
-5. **Runde**: Ein Richter zieht eine Caption → alle anderen wählen ein Meme
-   (44 beliebte Memes: Big Baba Bum, Drake, Doge, Grumpy Cat, Stonks ...)
-6. **Voting**: Alle stimmen für das beste Meme - **Punkte sind immer sichtbar**
-7. **Spielende**: Nach dem Runden-Limit gewinnt der Spieler mit den meisten Punkten
-   (bei Unbegrenzt: der erste mit 5 Punkten) 🏆
-
-## 🧪 Testen ohne E-Mail-Server
-
-Backend mit Entwicklungsmodus starten (Codes kommen dann in der API-Antwort zurück):
-
-```bash
-DEV_CODE_RETURN=1 WIN_SCORE=2 python3 -m uvicorn backend:app --port 8000
-```
+1. **Login**: E-Mail-Code oder Gast (kein Google-Login in der Oberfläche)
+2. **Home**: Spiel erstellen (Spieler-Anzahl 2–10, Runden 5/10/20 oder Unbegrenzt),
+   mit 4-stelligem Code beitreten, Random Match starten
+3. **Lobby**: Freunde einladen (nur registrierte Spieler), Host startet das Spiel
+4. **Runde**: Das System zieht eine Caption und 6 Meme-Vorlagen. **Alle Spieler**
+   sind Einsender und Wähler – es gibt keinen Richter/Director mehr.
+5. **Einsendung**: Jeder Spieler wählt genau ein Meme aus den 6 Vorlagen
+6. **Voting**: Sobald alle eingesendet haben, stimmt jeder für eine fremde
+   Einsendung ab (eigene Einsendung ist gesperrt)
+7. **Ergebnis**:
+   - Eindeutig meiste Stimmen → Gewinner bekommt +1 Punkt
+   - Gleichstand an der Spitze → alle Erstplatzierten bekommen +1 Punkt
+   - Volles Patt → alle Spieler bekommen +1 Punkt
+8. **Spielende**:
+   - Nach dem Runden-Limit gewinnt die höchste Punktzahl; bei Punktgleichheit
+     teilen sich alle Bestplatzierten den Sieg
+   - Bei Unbegrenzt endet das Spiel, sobald jemand 5 Punkte erreicht
+9. **Game-Over**: Sieger (auch geteilte Siege), Endstand, „Neuer Match" / „Zurück zum Menü"
 
 ## 🖼️ Meme-Bilder
 
-Die Meme-Bilder werden **vom Backend selbst generiert** (`/meme-images/{id}.png`) -
-kein externer Bilddienst nötig! Das Spiel funktioniert komplett im eigenen Netzwerk.
+Der Client lädt **100 echte Meme-Bilder** (JPEG) vom Backend
+(`/meme-images/{id}.png?v=9`). Die Bilder liegen in PostgreSQL/Redis und werden
+mit `Cache-Control: public, max-age=86400, immutable` ausgeliefert.
+Der Client cached Texturen LRU-begrenzt (max. 80) und bündelt gleichzeitige
+Anfragen für dieselbe URL; die API wird mit `no-store` nie gecacht.
+Kein externer Bilddienst nötig.
+
+## 😀 Emoji-Schrift (Web)
+
+Der Web-Export enthält keine System-Emoji-Schrift, daher liefert die App eine
+kleine, auf die genutzten Emojis zugeschnittene Farb-Emoji-Schrift mit:
+`assets/fonts/NotoColorEmoji-subset.bin` (43 KB, Roh-TTF ohne Import, über
+`include_filter="assets/fonts/*.bin"` in allen Export-Presets). `scripts/ui.gd`
+kombiniert die Standard-Schrift per `FontVariation` als Fallback damit; auf
+Android wird die System-Schrift weiterverwendet. Der Web-Export wird mit
+Godot **4.3** erstellt (nur dafür sind Web-Templates installiert), Android und
+Tests nutzen Godot **4.7.2**.
 
 ## 🧪 Eingebaute Tests
 
 ```bash
-# Szenen-Smoke-Test (prüft alle 5 Szenen)
+# Szenen-Smoke-Test (alle 9 Szenen inkl. Patt-/Finale-/Game-Over-Ansichten)
 godot --headless -s res://tests/test_scenes.gd
 
-# Kompletter E2E-Test (3 Spieler inkl. Gast-Login - Backend mit DEV_CODE_RETURN=1 nötig)
+# Kompletter E2E-Test (3 Spieler, Runde 1 Patt, Runde 2 Sieg;
+# Backend mit DEV_CODE_RETURN=1 nötig)
 WM_API_BASE=http://localhost:8000 godot --headless -s res://tests/test_e2e.gd
 ```
 
-Backend-Test für den Gast-Modus (im backend/-Ordner):
+Backend-Tests (im Repo-Root):
 
 ```bash
+python3 -m unittest backend/tests/test_game_logic.py -v
+python3 -m pytest backend/tests/test_api.py -q
 cd backend && WM_API_BASE=http://localhost:8000 python3 tests/test_guest_e2e.py
 ```
 
 ## 📁 Struktur
 
 ```
-scenes/          Szenen (Login, Home, Lobby, Spiel, Spielende)
-scripts/         GDScript-Logik (UI wird komplett im Code aufgebaut)
-global.gd        Autoload: Server-Verbindung, HTTP-Queue, WebSocket, Bild-Cache
-ui.gd            Autoload: einheitliches UI-Design
-tests/           E2E-Test + Szenen-Test
-export_presets.cfg  Android-Export-Konfiguration
+scenes/            Szenen (Login, Menü, Home, Freunde, Chat, Profil, Lobby, Spiel, Spielende)
+scripts/           GDScript-Logik (UI wird komplett im Code aufgebaut)
+scripts/global.gd  Autoload: Server-Verbindung, HTTP-Queue, WebSocket, Bild-Cache/LRU, Session
+scripts/ui.gd      Autoload: einheitliches UI-Design
+tests/             E2E-Test + Szenen-Test
+export_presets.cfg Android-Export-Konfiguration
 ```

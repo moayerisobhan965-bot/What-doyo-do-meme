@@ -20,15 +20,23 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
 - ✅ **Redis**: Raum-States, Profile, Freundeslisten, Statistiken, Leaderboard, öffentliche Listen, Bild-Cache, Refresh-Token-Zuordnung und Login-Cooldowns
 - ✅ **Keycloak-DB**: eigene PostgreSQL-Instanz für Keycloak
 
-### 🎮 Spiel-Features (kompletter Spielfluss)
-- ✅ Räume erstellen/beitreten (4-stelliger Code)
-- ✅ 2-10 Spieler pro Raum
-- ✅ Echtzeit-Kommunikation (WebSockets)
-- ✅ Runden: Richter zieht Caption → Spieler wählen Meme → Voting → Punkte
-- ✅ 5 Punkte = Sieg (konfigurierbar über `WIN_SCORE`)
-- ✅ Automatischer Rundenfortschritt
-- ✅ Spielhistorie wird gespeichert
-- ✅ Meme-Bilder nutzen **echte Meme-Vorlagen** (44 JPEGs in `backend/meme_images/`, ausgeliefert über `/meme-images/{id}.png`) und werden in PostgreSQL gespeichert
+### 🎮 Spiel-Features (kompletter Spielfluss, v9)
+- ✅ Räume erstellen/beitreten (4-stelliger Code) + Random Match (2-10 Spieler)
+- ✅ Echtzeit-Kommunikation (WebSockets, Identität an Token gebunden)
+- ✅ **Kein Richter/Director mehr**: In jeder Runde zieht das System eine Caption,
+  **alle Spieler** reichen ein Meme ein und **alle Spieler** stimmen ab
+  (nicht für die eigene Einsendung)
+- ✅ **Punktevergabe**: eindeutig meiste Stimmen → +1 für die Person;
+  Gleichstand an der Spitze (Teil-Patt) → +1 für alle Erstplatzierten;
+  volles Patt → +1 für alle Spieler
+- ✅ 5 Punkte = Sieg bei unbegrenzten Spielen (`WIN_SCORE`, konfigurierbar);
+  bei Runden-Limit endet das Spiel nach der letzten Runde
+- ✅ **Geteilte Siege**: Bei Punktgleichheit an der Spitze teilen sich alle
+  Erstplatzierten den Sieg (Anzeige + Spielhistorie)
+- ✅ Automatischer Rundenfortschritt, Match-Chat, Spielhistorie in PostgreSQL
+- ✅ **100 echte Meme-Vorlagen** (JPEGs in `backend/meme_images/`, ausgeliefert
+  über `/meme-images/{id}.png?v=9`) und Avatare, gespeichert in PostgreSQL
+  und in Redis gecacht
 
 ### 🛠️ Tech-Stack
 - ✅ FastAPI (Python 3.11+)
@@ -51,7 +59,7 @@ docker compose up -d --build
 
 Der Keycloak-Realm `whatmeme`, die Rollen `player`/`guest`/`admin` und der
 Client `whatmeme-backend` werden beim Backend-Start automatisch erstellt.
-Avatare und die 44 echten Meme-Bilder aus `meme_images/` werden beim ersten Start
+Avatare und die 100 echten Meme-Bilder aus `meme_images/` werden beim ersten Start
 (und bei Aktualisierungen) in die Tabelle `images` geschrieben.
 Meme-Vorlagen: Imgflip (`https://imgflip.com`) – siehe `backend/meme_images/manifest.json`.
 
@@ -87,7 +95,7 @@ Meme-Vorlagen: Imgflip (`https://imgflip.com`) – siehe `backend/meme_images/ma
 
 ### REST
 ```
-GET  /health
+GET  /health                    Status (DB, Redis, Keycloak, Version 9.0.0)
 POST /api/auth/guest           {} → sofort spielbereites Gast-Konto (Rolle guest)
 POST /api/auth/email-code/request {email} → sendet 6-stelligen Code, legt Konto bei Bedarf an
 POST /api/auth/login-code      {email, code} → Keycloak-Tokens (Access + Refresh)
@@ -104,48 +112,63 @@ GET  /api/leaderboard          Bestenliste (PostgreSQL + Redis-Cache)
 GET  /api/friends              (nur player/admin, Gäste erhalten 403)
 POST /api/rooms                {max_players: 2-10, rounds_limit: 0|5|10|20} → 4-stelliger Code
 GET  /api/rooms/{code}
-GET  /api/memes                Meme-Liste (mit Namen, Redis-Cache)
+GET  /api/memes                Meme-Liste (100 Memes, nur öffentliche Felder, Redis-Cache)
 GET  /api/captions             Textkarten (Redis-Cache)
 GET  /api/avatars              Avatar-Liste (Redis-Cache)
-GET  /avatars/{id}.png         Avatare aus Redis/PostgreSQL
-GET  /meme-images/{id}.png     Meme-Bilder aus Redis/PostgreSQL
+GET  /avatars/{id}.png         Avatare aus Redis/PostgreSQL (cachebar)
+GET  /meme-images/{id}.png     Meme-Bilder aus Redis/PostgreSQL (cachebar)
 ```
 
-### 🔵 Google-Login (Ablauf)
+Alle `/api/`- und `/health`-Antworten haben `Cache-Control: no-store, no-transform`;
+Bilder unter `/meme-images/` und `/avatars/` sind `public, max-age=86400, immutable`.
+Teilnehmer-Räume (`GET /api/rooms/{code}`) und laufende Spielaktionen sind nur für
+Spieler im Raum zugänglich; Gäste haben keinen Zugriff auf Freunde/Chat/Einladungen.
 
-1. Client ruft `GET /api/auth/google/url?port=8123` → bekommt URL + State
-2. Client startet lokalen Mini-Server auf `127.0.0.1:8123` und öffnet die URL im Browser
-3. Google leitet den Browser auf `http://127.0.0.1:8123/?code=...&state=...` um
-4. Client fängt den Redirect ab und schickt `POST /api/auth/google/callback`
-5. Backend tauscht den Code gegen Google-Tokens (Server-seitig, sicher),
-   verifiziert das ID-Token mit Googles Zertifikaten → Login oder Konto-Erstellung
+### Legacy Google-Login (nicht mehr in der App-Oberfläche)
 
-Ohne `GOOGLE_CLIENT_ID/SECRET` läuft der **Mock-Modus** (der "Code" = E-Mail, nur für Tests).
+Die alten Backend-Endpunkte `/api/auth/google/*` existieren nur noch aus
+Kompatibilitätsgründen (Mock-Modus ohne `GOOGLE_CLIENT_ID/SECRET`). Die App
+nutzt ausschließlich **E-Mail-Code-Login** und **Gast-Login**.
 
 ### WebSocket: `/ws/{room_code}/{player_id}?token=JWT`
+
+Die `player_id` im Pfad muss zur authentifizierten Token-ID passen (sonst Close 4403,
+ohne Token Close 4401). Vor `join_room` wird kein Raumzustand gesendet. Neue Spieler
+können nur einer Lobby beitreten; bestehende Spieler können jederzeit reconnecten.
+Chat, `next_round` und Raum-Abfragen sind auf Teilnehmer beschränkt.
 
 Client → Server:
 ```json
 {"event": "join_room"}
 {"event": "leave_room"}
 {"event": "start_game"}                        (nur Host)
-{"event": "submit_meme", "meme_id": 42}
-{"event": "vote", "target_player_id": "7"}
-{"event": "next_round"}                        (Ergebnis überspringen)
+{"event": "submit_meme", "meme_id": 42}        (alle Spieler, einmal pro Runde)
+{"event": "vote", "target_player_id": "7"}     (alle Spieler, nicht für sich selbst)
+{"event": "next_round"}                        (Ergebnis überspringen, nur Teilnehmer)
+{"event": "chat", "message": "..."}            (Match-Chat, nur Teilnehmer)
 ```
 
 Server → Client:
 ```json
-{"event": "room_state", "room": {...}}
 {"event": "room_joined", "room": {...}}
+{"event": "room_update", "room": {...}}
 {"event": "player_left", "player_id": "...", "room": {...}}
 {"event": "game_started", "room": {...}}
-{"event": "round_started", "round": 1, "caption": "...", "memes": [...], "judge_id": "...", "room": {...}}
-{"event": "voting_started", "submissions": [...], "room": {...}}
-{"event": "round_result", "winner_id": "...", "winner_name": "...", "scores": {...}, "room": {...}}
-{"event": "game_over", "winner_id": "...", "winner_name": "...", "scores": {...}, "room": {...}}
+{"event": "round_started", "round": 1, "caption": "...", "memes": [...], "room": {...}}
+{"event": "voting_started", "round": 1, "submissions": [...], "room": {...}}
+{"event": "round_result", "round": 1, "winner_id": "...", "winner_ids": [...],
+ "winner_name": "...", "winner_names": [...], "winners": [...],
+ "meme_url": "...", "votes": {...}, "top_votes": 1,
+ "is_tie": false, "is_full_tie": false, "points_awarded": 1,
+ "scores": {...}, "is_final": false, "win_score": 5, "room": {...}}
+{"event": "game_over", "winner_id": "...", "winner_ids": [...],
+ "winner_name": "...", "winner_names": [...], "winners": [...],
+ "is_tie": false, "top_score": 3, "scores": {...}, "win_score": 5, "room": {...}}
 {"event": "error", "message": "..."}
 ```
+
+`winner_id` ist bei Gleichstand leer (`""`); `winner_ids`/`winners` enthalten dann
+alle Erstplatzierten. Es gibt keine `judge_*`-Felder mehr.
 
 ## 🧪 Tests
 
@@ -154,27 +177,40 @@ Server → Client:
 DATABASE_URL="...localhost:5432..." REDIS_URL="redis://localhost:6379/0" \
 WIN_SCORE=2 DEV_CODE_RETURN=1 python3 -m uvicorn backend:app --port 8001
 
+# Unit-Tests (Spielregeln v9, ohne DB/Redis/Netzwerk):
+python3 -m unittest backend/tests/test_game_logic.py -v
+
+# API-Tests (FastAPI TestClient, gemockter Store):
+python3 -m pytest backend/tests/test_api.py -q
+
 # Godot E2E-Test (im godot-client Ordner, inkl. Gast-Login):
 WM_API_BASE=http://localhost:8001 godot --headless -s res://tests/test_e2e.gd
 
-# Gast-Modus E2E-Test (3 Gäste spielen ein komplettes Spiel):
+# Gast-Modus E2E-Test (3 Gäste spielen ein komplettes Spiel inkl. Cache/WS-Schutz):
 WM_API_BASE=http://localhost:8001 python3 tests/test_guest_e2e.py
 ```
 
-Der E2E-Test spielt ein komplettes Spiel mit 3 Spielern durch
-(Registrierung → Verifizierung → Login → Gast-Login → Raum → Runden → Spielende).
+Der Gast-E2E-Test spielt zwei Runden: Runde 1 endet im vollen Patt (alle +1),
+Runde 2 mit eindeutigem Sieger. Geprüft werden außerdem 100 Memes, `v=9`-URLs,
+Cache-Header, WS-Identitätsprüfung und Teilnehmer-Schutz.
 
-## 🎮 Spielablauf (Server-Logik)
+## 🎮 Spielablauf (Server-Logik v9)
 
-1. **Lobby**: Host erstellt Raum (REST, mit `max_players` 2-10 und `rounds_limit`)
-2. **Runde**: Richter rotiert, zieht zufällige Caption, 6 zufällige Memes
-3. **Einsendung**: Alle außer Richter wählen ein Meme
-4. **Voting**: Alle stimmen ab (nicht für sich selbst)
-5. **Ergebnis**: Sieger bekommt 1 Punkt → nächste Runde nach 6s
+1. **Lobby**: Host erstellt Raum (REST, `max_players` 2-10 und `rounds_limit`)
+2. **Runde**: Zufällige Caption + 6 zufällige Memes; **alle Spieler** sind
+   Einsender und Wähler (kein Richter)
+3. **Einsendung**: Jeder Spieler wählt genau ein Meme aus den 6 Vorlagen
+4. **Voting**: Sobald alle eingesendet haben, stimmen alle für eine fremde
+   Einsendung ab (eigene Stimme wird abgelehnt)
+5. **Ergebnis**:
+   - Eindeutig meiste Stimmen → diese Person bekommt +1 Punkt
+   - Gleichstand an der Spitze (Teil-Patt) → alle Erstplatzierten bekommen +1
+   - Volles Patt (alle gleichauf) → alle Spieler bekommen +1
 6. **Spielende**:
-   - `rounds_limit > 0`: nach N Runden gewinnt die höchste Punktzahl
-   - `rounds_limit = 0` (unbegrenzt): der erste mit `WIN_SCORE` (5) Punkten gewinnt
-7. **Game-Over**: Sieger + Endstand + Spielhistorie wird gespeichert
+   - `rounds_limit > 0`: nach N Runden; bei Punktgleichheit an der Spitze teilen
+     sich alle Bestplatzierten den Sieg
+   - `rounds_limit = 0` (unbegrenzt): sobald jemand `WIN_SCORE` (5) Punkte erreicht
+7. **Game-Over**: Sieger (ggf. mehrere) + Endstand + Spielhistorie wird gespeichert
 
 > ⚠️ Wichtig: Alle Raum-Änderungen laufen über per-Raum-`asyncio.Lock`s
 > (verhindert Lost-Update-Races bei gleichzeitigem Beitreten).

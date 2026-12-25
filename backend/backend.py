@@ -20,7 +20,7 @@ from email.message import EmailMessage
 from email.utils import formataddr
 import bcrypt
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
@@ -44,7 +44,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "8.0.0"
+    VERSION = "9.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -200,16 +200,27 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     except Exception:
         return False
 
+# ===== ZEIT (immer UTC, zeitzonen-sicher für PostgreSQL timestamptz) =====
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+def _is_expired(value: Optional[datetime]) -> bool:
+    if value is None:
+        return True
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value <= _utcnow()
+
 # ===== JWT =====
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    expire = _utcnow() + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({"exp": expire, "type": "access"})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 def create_refresh_token(data: dict) -> str:
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    expire = _utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
@@ -1000,7 +1011,7 @@ _POPULAR_MEME_NAMES = [
 # Echte Meme-Vorlagen (JPEG) aus backend/meme_images + manifest.json.
 # Fallback: falls die Assets fehlen, werden weiterhin Karten generiert.
 MEME_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meme_images")
-_MEME_CACHE_VERSION = "8"
+_MEME_CACHE_VERSION = "9"
 
 def _load_real_memes():
     manifest_path = os.path.join(MEME_ASSET_DIR, "manifest.json")
@@ -1039,6 +1050,21 @@ _FALLBACK_MEMES = [
     for i in range(len(_POPULAR_MEME_NAMES))
 ]
 MEMES = _load_real_memes() or _FALLBACK_MEMES
+MEME_BY_ID: Dict[int, dict] = {int(m["id"]): m for m in MEMES}
+
+
+def _public_memes() -> List[dict]:
+    """Nur öffentliche Felder (keine internen Dateipfade) für API/Cache."""
+    return [
+        {
+            "id": int(m["id"]),
+            "url": str(m["url"]),
+            "width": int(m.get("width", 640)),
+            "height": int(m.get("height", 640)),
+            "name": str(m.get("name", "")),
+        }
+        for m in MEMES
+    ]
 
 # 5x7 Bitmap-Font für Text auf den Meme-Karten
 _FONT_5X7 = {
@@ -1223,7 +1249,7 @@ def get_meme_png(meme_id: int) -> bytes:
 
 def get_meme_bytes(meme_id: int) -> bytes:
     """Liefert das echte Meme-Bild (Fallback: generierte Karte)."""
-    meme = next((m for m in MEMES if m.get("id") == meme_id), None)
+    meme = MEME_BY_ID.get(int(meme_id))
     if meme and meme.get("file"):
         path = os.path.join(MEME_ASSET_DIR, meme["file"])
         try:
@@ -1234,7 +1260,7 @@ def get_meme_bytes(meme_id: int) -> bytes:
     return get_meme_png(meme_id)
 
 def get_meme_content_type(meme_id: int) -> str:
-    meme = next((m for m in MEMES if m.get("id") == meme_id), None)
+    meme = MEME_BY_ID.get(int(meme_id))
     if meme and meme.get("file"):
         return str(meme.get("content_type") or "image/jpeg")
     return "image/png"
@@ -1515,6 +1541,15 @@ async def _room_lock(room_code: str) -> asyncio.Lock:
         return _locks[room_code]
 
 class GameLogic:
+    """Spielregeln: Alle Spieler reichen ein Meme ein und stimmen ab.
+
+    - Jeder Spieler ist pro Runde Einsender und Wähler.
+    - Niemand kann für die eigene Einsendung stimmen.
+    - Die meisten Stimmen gewinnen (+1 Punkt).
+    - Bei Gleichstand an der Spitze bekommen alle Erstplatzierten +1 Punkt
+      (bei komplettem Patt = alle Spieler).
+    """
+
     async def create_room(self, room_code: str, host_id: str, host_name: str,
                           max_players: int = 10, avatar_url: Optional[str] = None,
                           rounds_limit: int = 0, is_guest: bool = False,
@@ -1524,7 +1559,8 @@ class GameLogic:
             "state": GameState.LOBBY,
             "host_id": host_id,
             "max_players": max_players,
-            "rounds_limit": rounds_limit,  # 0 = unbegrenzt
+            "rounds_limit": rounds_limit,  # 0 = unbegrenzt (bis WIN_SCORE)
+            "win_score": settings.WIN_SCORE,
             "is_random": random_match,
             "messages": [],
             "players": [{
@@ -1533,7 +1569,6 @@ class GameLogic:
             }],
             "scores": {host_id: 0},
             "current_round": 0,
-            "judge_index": 0,
             "drawn_caption": None,
             "round_memes": [],
             "submissions": {},
@@ -1543,6 +1578,10 @@ class GameLogic:
             "last_result": None,
             "game_over": False,
             "winner_id": None,
+            "winner_ids": [],
+            "winner_names": [],
+            "winners": [],
+            "is_tie": False,
         }
         await store.set_room_state(room_code, room)
         return room
@@ -1553,18 +1592,21 @@ class GameLogic:
             room = await store.get_room_state(room_code)
             if not room:
                 return None
-            if room["state"] == GameState.GAME_OVER:
-                return room  # Kein Beitritt mehr möglich
 
-            # Bereits im Raum? Dann nur Name aktualisieren
+            # Bereits im Raum? Reconnect / Name aktualisieren (auch mitten im Spiel)
             for p in room["players"]:
                 if p["id"] == player_id:
                     p["name"] = player_name
                     p["is_ready"] = True
+                    if avatar_url:
+                        p["avatar_url"] = avatar_url
                     await store.set_room_state(room_code, room)
                     return room
 
-            if len(room["players"]) >= room["max_players"]:
+            # Neue Spieler dürfen nur einer Lobby beitreten
+            if room["state"] != GameState.LOBBY:
+                return None  # Raum läuft bereits / beendet
+            if len(room["players"]) >= int(room["max_players"]):
                 return None  # Raum voll
 
             room["players"].append({
@@ -1572,17 +1614,27 @@ class GameLogic:
                 "is_guest": is_guest, "is_ready": True, "avatar_url": avatar_url, "score": 0
             })
             room["scores"][player_id] = 0
-            if room["state"] != GameState.LOBBY:
-                room["state"] = GameState.LOBBY
-                self._cancel_timer_sync(room_code)
             await store.set_room_state(room_code, room)
             return room
+
+    @staticmethod
+    def _valid_voters(room: dict) -> List[str]:
+        """Alle Spieler, die mindestens eine fremde Einsendung wählen können."""
+        submissions = room.get("submissions", {})
+        voters = []
+        for p in room.get("players", []):
+            pid = p["id"]
+            if any(spid != pid for spid in submissions):
+                voters.append(pid)
+        return voters
 
     async def leave_room(self, room_code: str, player_id: str) -> Optional[dict]:
         async with await _room_lock(room_code):
             room = await store.get_room_state(room_code)
             if not room:
                 return None
+
+            leaving_host = room.get("host_id") == player_id
             room["players"] = [p for p in room["players"] if p["id"] != player_id]
             room["scores"].pop(player_id, None)
 
@@ -1591,49 +1643,123 @@ class GameLogic:
                 self._cancel_timer_sync(room_code)
                 return None
 
-            if room["host_id"] == player_id:
-                room["host_id"] = room["players"][0]["id"]
+            if leaving_host:
+                for p in room["players"]:
+                    p["is_host"] = False
                 room["players"][0]["is_host"] = True
+                room["host_id"] = room["players"][0]["id"]
 
-            # Laufende Runde aufräumen (Disconnect mitten im Spiel)
-            room["round_submitters"] = [pid for pid in room["round_submitters"] if pid != player_id]
-            room["round_voters"] = [pid for pid in room["round_voters"] if pid != player_id]
+            # Laufende Runde aufräumen: Einsendung, abgegebene Stimmen und
+            # Stimmen, die auf die entfernte Person zeigen, entfernen.
+            room["round_submitters"] = [pid for pid in room.get("round_submitters", []) if pid != player_id]
+            room["round_voters"] = [pid for pid in room.get("round_voters", []) if pid != player_id]
             room["submissions"].pop(player_id, None)
             room["votes"].pop(player_id, None)
+            for voter_id in [vid for vid, target in room["votes"].items() if target == player_id]:
+                room["votes"].pop(voter_id, None)
 
             # Zu wenige Spieler für die laufende Runde? → zurück in die Lobby
-            if room["state"] in (GameState.PLAYING, GameState.VOTING, GameState.RESULT) \
-                    and len(room["players"]) < settings.MIN_PLAYERS_TO_START:
-                room["state"] = GameState.LOBBY
-                room["submissions"] = {}
-                room["votes"] = {}
-                room["round_submitters"] = []
-                room["round_voters"] = []
-                room["drawn_caption"] = None
-                room["last_result"] = None
+            if len(room["players"]) < settings.MIN_PLAYERS_TO_START:
                 self._cancel_timer_sync(room_code)
+                if room["state"] in (GameState.PLAYING, GameState.VOTING, GameState.RESULT):
+                    room["state"] = GameState.LOBBY
+                    room["current_round"] = 0
+                    room["drawn_caption"] = None
+                    room["round_memes"] = []
+                    room["submissions"] = {}
+                    room["votes"] = {}
+                    room["round_submitters"] = []
+                    room["round_voters"] = []
+                    room["last_result"] = None
                 await store.set_room_state(room_code, room)
                 return room
 
-            await store.set_room_state(room_code, room)
-
-            # Spiel könnte durch den Austritt jetzt vorankommen
             if room["state"] == GameState.PLAYING:
-                judge_left = room["judge_index"] >= len(room["players"]) \
-                    or room["players"][room["judge_index"]]["id"] == player_id
-                if judge_left and len(room["players"]) >= settings.MIN_PLAYERS_TO_START:
-                    # Richter hat den Raum verlassen → Runde neu starten
-                    self._schedule(room_code, self.start_round(room_code), delay=0.5)
-                else:
-                    await self._maybe_start_voting_locked(room_code, room)
-            elif room["state"] == GameState.VOTING:
-                room["round_voters"] = [
-                    pid for pid in room["round_voters"]
-                    if any(spid != pid for spid in room["submissions"])
-                ]
+                # Änderungen (Spieler/Host/Einsendungen) zuerst persistieren,
+                # danach ggf. die Abstimmung starten. Sonst würde der Raum in
+                # Redis den alten Stand (inkl. ausgetretenem Spieler) behalten.
                 await store.set_room_state(room_code, room)
-                if not room["round_voters"] or len(room["votes"]) >= len(room["round_voters"]):
+                await self._maybe_start_voting_locked(room_code, room)
+                return room
+
+            if room["state"] == GameState.VOTING:
+                valid_voters = self._valid_voters(room)
+                room["round_voters"] = valid_voters
+                for vid in list(room["votes"].keys()):
+                    if vid not in valid_voters:
+                        room["votes"].pop(vid, None)
+                if not valid_voters:
+                    await store.set_room_state(room_code, room)
                     await self._finish_round_locked(room_code)
+                    return await store.get_room_state(room_code) or room
+                if all(vid in room["votes"] for vid in valid_voters):
+                    await store.set_room_state(room_code, room)
+                    await self._finish_round_locked(room_code)
+                    return await store.get_room_state(room_code) or room
+                await store.set_room_state(room_code, room)
+                return room
+
+            if room["state"] == GameState.RESULT and isinstance(room.get("last_result"), dict):
+                last = room["last_result"]
+                last_scores = last.get("scores")
+                if isinstance(last_scores, dict):
+                    last_scores.pop(player_id, None)
+                last_winners = last.get("winners")
+                if isinstance(last_winners, list):
+                    last_winners = [
+                        w for w in last_winners
+                        if isinstance(w, dict) and str(w.get("id", "")) != player_id
+                    ]
+                else:
+                    last_winners = []
+                winner_ids = [
+                    str(w.get("id", "")) for w in last_winners
+                    if str(w.get("id", "")) != ""
+                ]
+                # Falls der Gewinner gegangen ist, verbleibende Sieger neu bestimmen
+                if not winner_ids and room["players"]:
+                    remaining_scores = {
+                        p["id"]: int(room["scores"].get(p["id"], 0))
+                        for p in room["players"]
+                    }
+                    top = max(remaining_scores.values()) if remaining_scores else 0
+                    winner_ids = [pid for pid, s in remaining_scores.items() if s == top]
+                    last_winners = []
+                    for wid in winner_ids:
+                        player = next((x for x in room["players"] if x["id"] == wid), None)
+                        meme = room.get("submissions", {}).get(wid, {})
+                        if isinstance(meme, dict):
+                            meme_url = meme.get("url", "")
+                            meme_id = int(meme.get("id", 0) or 0)
+                        else:
+                            meme_url = ""
+                            meme_id = 0
+                        last_winners.append({
+                            "id": wid,
+                            "name": player["name"] if player else "Unbekannt",
+                            "meme_url": meme_url,
+                            "meme_id": meme_id,
+                            "votes": int((last.get("votes") or {}).get(wid, 0)),
+                        })
+                winner_names = [
+                    str(w.get("name", "?")) for w in last_winners
+                ]
+                last["winners"] = last_winners
+                last["winner_ids"] = list(winner_ids)
+                last["winner_names"] = winner_names
+                last["winner_id"] = winner_ids[0] if len(winner_ids) == 1 else ""
+                last["winner_name"] = (
+                    winner_names[0] if len(winner_names) == 1
+                    else " & ".join(winner_names)
+                )
+                last["meme_url"] = last_winners[0].get("meme_url", "") if last_winners else ""
+                last["is_tie"] = len(winner_ids) > 1
+                last["is_full_tie"] = (
+                    len(winner_ids) > 0 and len(winner_ids) == len(room["players"])
+                )
+                last["points_awarded"] = len(winner_ids)
+
+            await store.set_room_state(room_code, room)
             return room
 
     async def start_game(self, room_code: str, player_id: str) -> dict:
@@ -1647,8 +1773,28 @@ class GameLogic:
                 raise ValueError(f"Mindestens {settings.MIN_PLAYERS_TO_START} Spieler erforderlich")
             if room["state"] != GameState.LOBBY:
                 raise ValueError("Spiel läuft bereits")
+
+            self._cancel_timer_sync(room_code)
+            # Neues Spiel → alle Punkte zurücksetzen
+            for p in room["players"]:
+                p["score"] = 0
+            room["scores"] = {p["id"]: 0 for p in room["players"]}
             room["state"] = GameState.PLAYING
             room["current_round"] = 0
+            room["win_score"] = settings.WIN_SCORE
+            room["drawn_caption"] = None
+            room["round_memes"] = []
+            room["submissions"] = {}
+            room["votes"] = {}
+            room["round_submitters"] = []
+            room["round_voters"] = []
+            room["last_result"] = None
+            room["game_over"] = False
+            room["winner_id"] = None
+            room["winner_ids"] = []
+            room["winner_names"] = []
+            room["winners"] = []
+            room["is_tie"] = False
             await store.set_room_state(room_code, room)
             return room
 
@@ -1666,19 +1812,18 @@ class GameLogic:
             await store.set_room_state(room_code, room)
             return
 
-        judge_index = room["current_round"] % len(players)
-        judge = players[judge_index]
         caption = random.choice(CAPTIONS)
-        memes = random.sample(MEMES, 6)
+        memes = random.sample(MEMES, min(6, len(MEMES)))
 
-        room["current_round"] += 1
-        room["judge_index"] = judge_index
+        room["current_round"] = int(room.get("current_round", 0)) + 1
+        room["win_score"] = settings.WIN_SCORE
         room["drawn_caption"] = caption
         room["round_memes"] = memes
         room["submissions"] = {}
         room["votes"] = {}
-        room["round_submitters"] = [p["id"] for p in players if p["id"] != judge["id"]]
-        room["round_voters"] = [p["id"] for p in players]
+        all_ids = [p["id"] for p in players]
+        room["round_submitters"] = list(all_ids)
+        room["round_voters"] = list(all_ids)
         room["last_result"] = None
         room["state"] = GameState.PLAYING
         await store.set_room_state(room_code, room)
@@ -1688,8 +1833,6 @@ class GameLogic:
             "round": room["current_round"],
             "caption": caption,
             "memes": memes,
-            "judge_id": judge["id"],
-            "judge_name": judge["name"],
             "room": room,
         })
 
@@ -1698,15 +1841,15 @@ class GameLogic:
             room = await store.get_room_state(room_code)
             if not room or room["state"] != GameState.PLAYING:
                 raise ValueError("Keine Einreichung möglich")
-            judge: dict = {}
-            if 0 <= room["judge_index"] < len(room["players"]):
-                judge = room["players"][room["judge_index"]]
-            if judge and player_id == judge["id"]:
-                raise ValueError("Du bist der Richter diese Runde")
-            if player_id not in room["round_submitters"]:
+            if player_id not in room.get("round_submitters", []):
                 raise ValueError("Du bist diese Runde nicht dabei")
+            if player_id in room["submissions"]:
+                raise ValueError("Du hast diese Runde bereits ein Meme eingereicht")
 
-            meme = next((m for m in room["round_memes"] if m["id"] == meme_id), None)
+            meme = next(
+                (m for m in room.get("round_memes", []) if int(m.get("id", 0)) == int(meme_id)),
+                None,
+            )
             if not meme:
                 raise ValueError("Meme nicht gefunden")
             room["submissions"][player_id] = meme
@@ -1714,117 +1857,166 @@ class GameLogic:
 
             if len(room["submissions"]) >= len(room["round_submitters"]):
                 await self._maybe_start_voting_locked(room_code, room)
+            else:
+                await manager.send_to_room(room_code, {"event": "room_update", "room": room})
             return room
 
     async def _maybe_start_voting_locked(self, room_code: str, room: dict) -> None:
-        """Startet die Abstimmung, sobald alle Einsendungen da sind.
-
-        round_voters wird auf die Spieler reduziert, die eine gültige
-        Abstimmungsoption haben. Bei 2 Spielern gibt es nur eine Einsendung -
-        der Einsender kann nicht für sich selbst stimmen und ist daher kein
-        Stimmberechtigter (nur der Richter stimmt ab).
-        """
+        """Startet die Abstimmung, sobald alle Spieler eingesendet haben."""
         if room["state"] != GameState.PLAYING:
             return
-        if len(room["submissions"]) < len(room["round_submitters"]):
+        submitters = room.get("round_submitters", [])
+        if not submitters or len(room["submissions"]) < len(submitters):
             return
+        if not all(pid in room["submissions"] for pid in submitters):
+            return
+
+        voters = self._valid_voters(room)
         room["state"] = GameState.VOTING
         room["votes"] = {}
-        room["round_voters"] = [
-            pid for pid in room["round_voters"]
-            if any(spid != pid for spid in room["submissions"])
-        ]
+        room["round_voters"] = voters
         await store.set_room_state(room_code, room)
-        judge: dict = {}
-        if 0 <= room["judge_index"] < len(room["players"]):
-            judge = room["players"][room["judge_index"]]
+
         subs = []
         for pid, m in room["submissions"].items():
             p = next((x for x in room["players"] if x["id"] == pid), None)
             subs.append({
                 "player_id": pid,
                 "player_name": p["name"] if p else "Unbekannt",
-                "meme_url": m["url"],
+                "meme_id": int(m.get("id", 0)),
+                "meme_url": m.get("url", ""),
+                "meme_name": m.get("name", ""),
             })
         random.shuffle(subs)
         await manager.send_to_room(room_code, {
             "event": "voting_started",
+            "round": room.get("current_round", 0),
             "submissions": subs,
-            "judge_id": judge.get("id", ""),
             "room": room,
         })
-        # Kein Stimmberechtigter (z.B. alle anderen getrennt): einzige
-        # Einsendung gewinnt automatisch, sonst Runde ohne Sieger beenden.
-        if not room["round_voters"]:
-            self._schedule(room_code, self._finish_round_locked(room_code), delay=0.5)
+
+        if not voters:
+            # Kein Wähler möglich (z. B. nur eine fremde Einsendung weniger):
+            # Runde automatisch abschließen.
+            self._schedule(room_code, self.finish_round(room_code), delay=0.5)
+
+    async def finish_round(self, room_code: str):
+        async with await _room_lock(room_code):
+            return await self._finish_round_locked(room_code)
 
     async def vote(self, room_code: str, player_id: str, target_player_id: str) -> dict:
         async with await _room_lock(room_code):
             room = await store.get_room_state(room_code)
             if not room or room["state"] != GameState.VOTING:
                 raise ValueError("Keine Abstimmung möglich")
-            if player_id not in room["round_voters"]:
-                raise ValueError("Du bist diese Runde nicht dabei")
+            if player_id not in room.get("round_voters", []):
+                raise ValueError("Du bist diese Runde nicht stimmberechtigt")
+            if player_id in room["votes"]:
+                raise ValueError("Du hast diese Runde bereits abgestimmt")
             if target_player_id not in room["submissions"]:
                 raise ValueError("Ungültige Abstimmung")
             if target_player_id == player_id:
                 raise ValueError("Du kannst nicht für dich selbst abstimmen")
+
             room["votes"][player_id] = target_player_id
             await store.set_room_state(room_code, room)
 
             if len(room["votes"]) >= len(room["round_voters"]):
                 return await self._finish_round_locked(room_code)
+            await manager.send_to_room(room_code, {"event": "room_update", "room": room})
             return room
 
     async def _finish_round_locked(self, room_code: str) -> dict:
         room = await store.get_room_state(room_code)
-        if not room:
-            return {}
+        if not room or room["state"] != GameState.VOTING:
+            return room or {}
+
+        players = room.get("players", [])
+        submissions = room.get("submissions", {})
+        player_ids = {p["id"] for p in players}
+
         tally: Dict[str, int] = {}
-        for target in room["votes"].values():
-            tally[target] = tally.get(target, 0) + 1
-        if not tally:
-            # Keine Stimmen möglich (z.B. nur 1 Einsendung und niemand
-            # darf sie wählen): Einsendung gewinnt automatisch.
-            if room["submissions"]:
-                winner_id = next(iter(room["submissions"].keys()))
-                tally[winner_id] = 1
-            else:
-                return room
-        winner_id = max(tally, key=tally.get)
-        room["scores"][winner_id] = room["scores"].get(winner_id, 0) + 1
-        for p in room["players"]:
+        for target in room.get("votes", {}).values():
+            if target in submissions:
+                tally[target] = tally.get(target, 0) + 1
+
+        # Sonderfall: nur noch eine gültige Einsendung übrig → gewinnt.
+        if not tally and len(submissions) == 1:
+            only_id = next(iter(submissions.keys()))
+            tally[only_id] = 1
+
+        if tally:
+            top_votes = max(tally.values())
+            winner_ids = [
+                pid for pid in submissions
+                if pid in player_ids and tally.get(pid, 0) == top_votes
+            ]
+        else:
+            top_votes = 0
+            winner_ids = list(player_ids)
+
+        # Volles Patt (alle Spieler gleichauf, auch 0:0) → alle bekommen +1.
+        is_full_tie = len(player_ids) > 0 and len(winner_ids) == len(player_ids)
+        if is_full_tie:
+            winner_ids = [p["id"] for p in players]
+        is_tie = len(winner_ids) > 1
+
+        for wid in winner_ids:
+            room["scores"][wid] = room["scores"].get(wid, 0) + 1
+        for p in players:
             p["score"] = room["scores"].get(p["id"], 0)
-        winner = next((p for p in room["players"] if p["id"] == winner_id), None)
-        winner_name = winner["name"] if winner else "Unbekannt"
-        winning_meme = room["submissions"].get(winner_id, {})
+
+        winners = []
+        for wid in winner_ids:
+            player = next((x for x in players if x["id"] == wid), None)
+            meme = submissions.get(wid, {})
+            winners.append({
+                "id": wid,
+                "name": player["name"] if player else "Unbekannt",
+                "meme_url": meme.get("url", ""),
+                "meme_id": int(meme.get("id", 0)) if meme else 0,
+                "votes": int(tally.get(wid, 0)),
+            })
+        winner_names = [w["name"] for w in winners]
+        winner_id = winner_ids[0] if len(winner_ids) == 1 else ""
+        winner_name = winner_names[0] if len(winner_names) == 1 else " & ".join(winner_names)
+
+        win_score = int(settings.WIN_SCORE)
+        rounds_limit = int(room.get("rounds_limit", 0) or 0)
+        reached_rounds = rounds_limit > 0 and int(room.get("current_round", 0)) >= rounds_limit
+        reached_points = rounds_limit == 0 and any(
+            int(score) >= win_score for score in room["scores"].values()
+        )
+        is_final = reached_rounds or reached_points
+
         room["state"] = GameState.RESULT
+        room["win_score"] = win_score
         room["last_result"] = {
+            "round": room.get("current_round", 0),
             "winner_id": winner_id,
+            "winner_ids": list(winner_ids),
             "winner_name": winner_name,
-            "meme_url": winning_meme.get("url", ""),
-            "votes": tally,
+            "winner_names": list(winner_names),
+            "winners": winners,
+            "meme_url": winners[0]["meme_url"] if winners else "",
+            "votes": dict(tally),
+            "top_votes": top_votes,
+            "is_tie": is_tie,
+            "is_full_tie": is_full_tie,
+            "points_awarded": len(winner_ids),
             "scores": dict(room["scores"]),
+            "is_final": is_final,
+            "win_score": win_score,
         }
         await store.set_room_state(room_code, room)
 
         await manager.send_to_room(room_code, {
             "event": "round_result",
-            "winner_id": winner_id,
-            "winner_name": winner_name,
-            "meme_url": winning_meme.get("url", ""),
-            "votes": tally,
-            "scores": dict(room["scores"]),
-            "round": room["current_round"],
+            **room["last_result"],
             "room": room,
         })
 
-        game_over = False
-        if room["rounds_limit"] > 0 and room["current_round"] >= room["rounds_limit"]:
-            game_over = True  # Runden-Limit erreicht → höchste Punktzahl gewinnt
-        elif room["rounds_limit"] == 0 and room["scores"].get(winner_id, 0) >= settings.WIN_SCORE:
-            game_over = True  # Unbegrenzt: 5 Punkte = Sieg
-        if game_over:
+        if is_final:
             self._schedule(room_code, self.finish_game(room_code), delay=6.0)
         else:
             self._schedule(room_code, self.start_round(room_code), delay=6.0)
@@ -1835,24 +2027,59 @@ class GameLogic:
             room = await store.get_room_state(room_code)
             if not room or room["state"] == GameState.GAME_OVER:
                 return
-            winner_id = max(room["scores"], key=room["scores"].get) if room["scores"] else None
-            winner = next((p for p in room["players"] if p["id"] == winner_id), None)
+            players = room.get("players", [])
+            scores = room.get("scores", {})
+            if players:
+                top_score = max(int(scores.get(p["id"], 0)) for p in players)
+                winner_ids = [
+                    p["id"] for p in players if int(scores.get(p["id"], 0)) == top_score
+                ]
+            else:
+                top_score = 0
+                winner_ids = []
+
+            winners = []
+            for wid in winner_ids:
+                p = next((x for x in players if x["id"] == wid), None)
+                winners.append({
+                    "id": wid,
+                    "name": p["name"] if p else "Unbekannt",
+                    "score": int(scores.get(wid, 0)),
+                    "avatar_url": (p.get("avatar_url") if p else None) or f"/avatars/{AVATAR_DEFAULT}.png",
+                })
+            winner_names = [w["name"] for w in winners]
+            is_tie = len(winner_ids) > 1
+
             room["state"] = GameState.GAME_OVER
             room["game_over"] = True
-            room["winner_id"] = winner_id
+            room["winner_ids"] = list(winner_ids)
+            room["winner_names"] = list(winner_names)
+            room["winners"] = winners
+            room["is_tie"] = is_tie
+            room["winner_id"] = winner_ids[0] if len(winner_ids) == 1 else ""
+            room["winner_name"] = " & ".join(winner_names) if winner_names else "Unbekannt"
+            room["win_score"] = int(settings.WIN_SCORE)
             await store.set_room_state(room_code, room)
 
             await manager.send_to_room(room_code, {
                 "event": "game_over",
-                "winner_id": winner_id,
-                "winner_name": winner["name"] if winner else "Unbekannt",
-                "scores": dict(room["scores"]),
+                "winner_id": room["winner_id"],
+                "winner_ids": list(winner_ids),
+                "winner_name": room["winner_name"],
+                "winner_names": list(winner_names),
+                "winners": winners,
+                "is_tie": is_tie,
+                "top_score": top_score,
+                "scores": dict(scores),
+                "win_score": int(settings.WIN_SCORE),
                 "room": room,
             })
             await self._save_game_history(room_code, room)
 
     async def _save_game_history(self, room_code: str, room: dict):
-        winner_id = room.get("winner_id")
+        winner_ids = {str(x) for x in room.get("winner_ids", [])}
+        if not winner_ids and room.get("winner_id"):
+            winner_ids = {str(room["winner_id"])}
         total = len(room["players"])
         async with AsyncSessionLocal() as session:
             try:
@@ -1867,7 +2094,7 @@ class GameLogic:
                         user_id=uid,
                         room_code=room_code,
                         score=room["scores"].get(p["id"], 0),
-                        won=(p["id"] == winner_id),
+                        won=(p["id"] in winner_ids),
                         total_players=total,
                     ))
                 await session.commit()
@@ -1880,20 +2107,21 @@ class GameLogic:
                 await session.rollback()
                 print(f"❌ GameHistory Fehler: {e}")
 
-    async def skip_result(self, room_code: str):
+    async def skip_result(self, room_code: str, player_id: Optional[str] = None):
         async with await _room_lock(room_code):
             room = await store.get_room_state(room_code)
-            if not room or room["state"] != GameState.RESULT:
-                return
-            game_over = False
-            if room["rounds_limit"] > 0 and room["current_round"] >= room["rounds_limit"]:
-                game_over = True
-            elif room["rounds_limit"] == 0 and any(s >= settings.WIN_SCORE for s in room["scores"].values()):
-                game_over = True
-            if game_over:
+            if not room:
+                return room
+            if player_id is not None and not any(p["id"] == player_id for p in room["players"]):
+                raise PermissionError("Du bist nicht in diesem Raum")
+            if room["state"] != GameState.RESULT:
+                return room
+            last = room.get("last_result") or {}
+            if bool(last.get("is_final", False)):
                 self._schedule(room_code, self.finish_game(room_code), delay=0.1)
             else:
                 self._schedule(room_code, self.start_round(room_code), delay=0.1)
+            return room
 
     def _schedule(self, room_code: str, coro, delay: float = 6.0):
         self._cancel_timer_sync(room_code)
@@ -1902,7 +2130,10 @@ class GameLogic:
                 await asyncio.sleep(delay)
                 await coro
             except asyncio.CancelledError:
-                pass
+                try:
+                    coro.close()
+                except Exception:
+                    pass
         task = asyncio.create_task(_run())
         _timers[room_code] = task
 
@@ -1922,12 +2153,14 @@ class GameLogic:
             room = await store.get_room_state(room_code)
             if not room:
                 raise ValueError("Raum nicht gefunden")
+            if not any(p["id"] == player_id for p in room["players"]):
+                raise PermissionError("Du bist nicht in diesem Raum")
             msg = {
                 "id": secrets.token_hex(6),
                 "player_id": player_id,
                 "player_name": player_name,
                 "message": text,
-                "timestamp": datetime.utcnow().isoformat() + "Z",
+                "timestamp": _utcnow().isoformat().replace("+00:00", "Z"),
             }
             room.setdefault("messages", []).append(msg)
             room["messages"] = room["messages"][-100:]
@@ -1941,21 +2174,43 @@ game_logic = GameLogic()
 class ConnectionManager:
     def __init__(self):
         self.active_connections: Dict[str, Dict[str, WebSocket]] = {}
+        self._lock = asyncio.Lock()
 
     async def connect(self, room_code: str, player_id: str, websocket: WebSocket):
         await websocket.accept()
-        self.active_connections.setdefault(room_code, {})[player_id] = websocket
-
-    async def disconnect(self, room_code: str, player_id: str):
-        room = self.active_connections.get(room_code)
-        if room and player_id in room:
+        async with self._lock:
+            room = self.active_connections.setdefault(room_code, {})
+            old = room.get(player_id)
+            room[player_id] = websocket
+        if old is not None and old is not websocket:
             try:
-                await room[player_id].close()
+                await old.close(code=4000, reason="Neue Verbindung")
             except Exception:
                 pass
-            del room[player_id]
-        if room is not None and not room:
-            self.active_connections.pop(room_code, None)
+
+    async def disconnect(self, room_code: str, player_id: str,
+                         websocket: Optional[WebSocket] = None) -> bool:
+        """Entfernt nur die aktuell registrierte Verbindung.
+
+        Ein alter Socket (z. B. nach Reconnect auf einem zweiten Gerät) darf
+        niemals die neuere Verbindung oder den Raumzustand entfernen.
+        """
+        async with self._lock:
+            room = self.active_connections.get(room_code)
+            if not room:
+                return False
+            current = room.get(player_id)
+            if current is None:
+                return False
+            if websocket is not None and current is not websocket:
+                return False
+            room.pop(player_id, None)
+            if not room:
+                self.active_connections.pop(room_code, None)
+            return True
+
+    def is_connected(self, room_code: str, player_id: str) -> bool:
+        return player_id in self.active_connections.get(room_code, {})
 
     async def send_to_room(self, room_code: str, message: Dict[str, Any]):
         room = self.active_connections.get(room_code)
@@ -2033,10 +2288,10 @@ def require_valid_email(raw: Any) -> str:
     return email
 
 # ===== PYDANTIC SCHEMAS =====
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 class UserRegister(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=320)
     password: str = Field(..., min_length=8, max_length=100)
     username: str = Field(..., min_length=3, max_length=50)
 
@@ -2048,7 +2303,7 @@ class UserRegister(BaseModel):
         return v
 
 class UserLogin(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=320)
     password: str
 
 class TokenResponse(BaseModel):
@@ -2074,7 +2329,7 @@ class EmailCodeRequest(BaseModel):
     email: str = Field(..., max_length=320)
 
 class PasswordForgot(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=320)
     email_password: Optional[str] = Field(default=None, max_length=255)
 
 class LoginCodeRequest(BaseModel):
@@ -2136,25 +2391,37 @@ class Caption(BaseModel):
 from starlette.middleware.gzip import GZipMiddleware
 
 class WebClientGZipMiddleware:
-    """Komprimiert nur die statischen Web-Client-Dateien unter /app/.
-    API-Antworten bleiben unkomprimiert, damit der Godot-HTTPRequest sie parsen kann."""
+    """Komprimiert die statischen Web-Client-Dateien unter /app/.
+    API-Antworten bleiben unkomprimiert, damit der Godot-HTTPRequest sie parsen kann.
+    Cache-Header von Bildern (z. B. /meme-images/) bleiben erhalten."""
 
     def __init__(self, app):
         self.app = app
         self._gzip = GZipMiddleware(app, minimum_size=1000)
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and scope.get("path", "").startswith("/app/"):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if path.startswith("/app/"):
             await self._gzip(scope, receive, send)
             return
 
-        # Cloudflare komprimiert JSON sonst automatisch (Accept-Encoding: gzip).
-        # Der Godot-Web-Client kann komprimierte HTTP-Antworten nicht zuverlässig parsen.
         async def send_without_transform(message):
             if message.get("type") == "http.response.start":
                 headers = list(message.get("headers", []))
-                headers = [(k, v) for (k, v) in headers if k.lower() != b"cache-control"]
-                headers.append((b"cache-control", b"no-store, no-transform"))
+                if path.startswith("/api/") or path == "/health":
+                    headers = [(k, v) for (k, v) in headers if k.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store, no-transform"))
+                else:
+                    updated = []
+                    for k, v in headers:
+                        if k.lower() == b"cache-control" and b"no-transform" not in v.lower():
+                            v = v + b", no-transform"
+                        updated.append((k, v))
+                    headers = updated
                 message = dict(message)
                 message["headers"] = headers
             await send(message)
@@ -2398,16 +2665,20 @@ async def health_check():
 # ===== AUTH =====
 @app.post("/api/auth/register")
 async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == user_data.email))
+    email = require_valid_email(user_data.email)
+    username = user_data.username.strip()
+    if len(username) < 3:
+        raise HTTPException(status_code=400, detail="Username muss mindestens 3 Zeichen haben")
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="E-Mail bereits registriert")
-    result = await db.execute(select(User).where(User.username == user_data.username))
+    result = await db.execute(select(User).where(func.lower(User.username) == username.lower()))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Username bereits vergeben")
 
     new_user = User(
-        email=user_data.email,
-        username=user_data.username,
+        email=email,
+        username=username,
         hashed_password=hash_password(user_data.password),
         is_verified=False,
         is_active=True,
@@ -2419,7 +2690,7 @@ async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
     db.add(EmailVerification(
         token=verification_code,
         user_id=new_user.id,
-        expires_at=datetime.utcnow() + timedelta(hours=24),
+        expires_at=_utcnow() + timedelta(hours=24),
     ))
     await db.commit()
     await db.refresh(new_user)
@@ -2434,7 +2705,7 @@ async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
 
 @app.post("/api/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
-    email = str(credentials.email).strip().lower()
+    email = require_valid_email(credentials.email)
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
     password_candidates = [credentials.password]
@@ -2495,7 +2766,7 @@ async def verify_email(data: EmailVerify, db: AsyncSession = Depends(get_db)):
     verification = result.scalar_one_or_none()
     if not verification:
         raise HTTPException(status_code=400, detail="Code ungültig oder nicht gefunden")
-    if verification.expires_at.replace(tzinfo=None) < datetime.utcnow():
+    if _is_expired(verification.expires_at):
         raise HTTPException(status_code=400, detail="Code ist abgelaufen (24h)")
 
     result = await db.execute(select(User).where(User.id == verification.user_id))
@@ -2512,7 +2783,7 @@ async def verify_email(data: EmailVerify, db: AsyncSession = Depends(get_db)):
 async def forgot_password(data: PasswordForgot, db: AsyncSession = Depends(get_db)):
     """Erzeugt einen 6-stelligen Anmelde-Code und sendet ihn per E-Mail.
     Der Code meldet direkt an und ändert kein Passwort."""
-    email = str(data.email).strip().lower()
+    email = require_valid_email(data.email)
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
     generic_response = {"message": "Wenn diese E-Mail registriert ist, erhältst du einen Anmelde-Code per E-Mail."}
@@ -2544,7 +2815,7 @@ async def forgot_password(data: PasswordForgot, db: AsyncSession = Depends(get_d
     code_entry = PasswordReset(
         token=login_code,
         user_id=user.id,
-        expires_at=datetime.utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
+        expires_at=_utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
     )
     db.add(code_entry)
     await db.commit()
@@ -2615,7 +2886,7 @@ async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(
     code_entry = PasswordReset(
         token=login_code,
         user_id=user.id,
-        expires_at=datetime.utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
+        expires_at=_utcnow() + timedelta(minutes=settings.LOGIN_CODE_EXPIRE_MINUTES),
     )
     db.add(code_entry)
     await db.commit()
@@ -2652,7 +2923,7 @@ async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get
         select(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.token == code)
     )
     login_code = result.scalar_one_or_none()
-    if not login_code or login_code.expires_at.replace(tzinfo=None) < datetime.utcnow():
+    if not login_code or _is_expired(login_code.expires_at):
         raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
 
     # Einmal-Code konsumieren (alle Codes dieses Nutzers entfernen)
@@ -2721,7 +2992,7 @@ async def logout_session(data: LogoutRequest):
 async def reset_password(data: PasswordResetSchema, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(PasswordReset).where(PasswordReset.token == data.token))
     password_reset = result.scalar_one_or_none()
-    if not password_reset or password_reset.expires_at.replace(tzinfo=None) < datetime.utcnow():
+    if not password_reset or _is_expired(password_reset.expires_at):
         raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
 
     result = await db.execute(select(User).where(User.id == password_reset.user_id))
@@ -3011,7 +3282,7 @@ async def avatar_image(filename: str):
     if data is None:
         data = get_avatar_png(avatar_id)
     return Response(content=data, media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=86400"})
+                    headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 @app.get("/api/friends")
 async def get_friends(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
@@ -3365,6 +3636,8 @@ async def get_room(code: str, current_user: User = Depends(get_current_user)):
     room = await game_logic.get_room_state(code)
     if not room:
         raise HTTPException(status_code=404, detail="Raum nicht gefunden")
+    if not any(str(p.get("id", "")) == str(current_user.id) for p in room.get("players", [])):
+        raise HTTPException(status_code=403, detail="Du bist nicht in diesem Raum")
     return room
 
 @app.get("/api/memes", response_model=List[Meme])
@@ -3372,18 +3645,19 @@ async def get_memes():
     cached = await store.get_json("public:memes")
     if isinstance(cached, list):
         return cached
-    await store.set_json("public:memes", MEMES, ttl=3600)
-    return MEMES
+    data = _public_memes()
+    await store.set_json("public:memes", data, ttl=3600)
+    return data
 
 @app.get("/meme-images/{meme_id}.png")
 async def get_meme_image(meme_id: int):
-    if meme_id < 1 or meme_id > len(MEMES):
+    if meme_id not in MEME_BY_ID:
         raise HTTPException(status_code=404, detail="Meme nicht gefunden")
     data = await _get_image_bytes(f"meme:{meme_id}")
     if data is None:
         data = get_meme_bytes(meme_id)
     return Response(content=data, media_type=get_meme_content_type(meme_id),
-                    headers={"Cache-Control": "public, max-age=86400"})
+                    headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 @app.get("/api/captions", response_model=List[Caption])
 async def get_captions():
@@ -3407,17 +3681,25 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
         await websocket.close(code=4401)
         return
 
-    player_name = user.username
-    await manager.connect(room_code, player_id, websocket)
+    # WS-Identität ist strikt an den eingeloggten Benutzer gebunden.
+    if str(user.id) != str(player_id):
+        await websocket.accept()
+        await websocket.send_json({"event": "error", "message": "Ungültige Spieler-ID"})
+        await websocket.close(code=4403)
+        return
 
-    # Aktuellen Raumzustand senden (falls vorhanden)
-    room = await game_logic.get_room_state(room_code)
-    if room:
-        await manager.send_to_player(room_code, player_id, {"event": "room_state", "room": room})
+    player_id = str(user.id)
+    player_name = user.username
+    avatar_url = user.avatar_url
+    is_guest = (user.email or "").endswith("@guest.local")
+    explicit_leave = False
+    await manager.connect(room_code, player_id, websocket)
 
     try:
         while True:
             data = await websocket.receive_json()
+            if not isinstance(data, dict):
+                continue
             event = data.get("event")
             if settings.DEBUG:
                 print(f"📨 WS {room_code}/{player_id} <- {event}")
@@ -3425,22 +3707,30 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
                 if event == "join_room":
                     room = await game_logic.join_room(
                         room_code, player_id, player_name,
-                        is_guest=user.email.endswith("@guest.local"),
+                        is_guest=is_guest,
+                        avatar_url=avatar_url,
                     )
                     if room is None:
                         await manager.send_to_player(room_code, player_id, {
-                            "event": "error", "message": "Raum nicht gefunden oder voll"
+                            "event": "error",
+                            "message": "Raum nicht gefunden, voll oder bereits gestartet",
                         })
                     else:
                         await manager.send_to_room(room_code, {"event": "room_joined", "room": room})
                         await _log_room(room_code, "join_room")
+
                 elif event == "leave_room":
+                    explicit_leave = True
                     room = await game_logic.leave_room(room_code, player_id)
                     if room:
                         await manager.send_to_room(room_code, {
                             "event": "player_left", "player_id": player_id, "room": room
                         })
-                    await manager.disconnect(room_code, player_id)
+                    await manager.disconnect(room_code, player_id, websocket)
+                    try:
+                        await websocket.close()
+                    except Exception:
+                        pass
                     return
 
                 elif event == "start_game":
@@ -3458,7 +3748,7 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
                     await _log_room(room_code, "vote->" + str(data.get("target_player_id", "")))
 
                 elif event == "next_round":
-                    await game_logic.skip_result(room_code)
+                    await game_logic.skip_result(room_code, player_id)
 
                 elif event == "chat":
                     chat_text = str(data.get("message", "")).strip()[:500]
@@ -3485,12 +3775,17 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
     finally:
         if settings.DEBUG:
             print(f"🏁 WS Handler-Ende: {room_code}/{player_id}")
-        await manager.disconnect(room_code, player_id)
-        room = await game_logic.leave_room(room_code, player_id)
-        if room:
-            await manager.send_to_room(room_code, {
-                "event": "player_left", "player_id": player_id, "room": room
-            })
+        if not explicit_leave:
+            removed = await manager.disconnect(room_code, player_id, websocket)
+            if removed:
+                try:
+                    room = await game_logic.leave_room(room_code, player_id)
+                    if room:
+                        await manager.send_to_room(room_code, {
+                            "event": "player_left", "player_id": player_id, "room": room
+                        })
+                except Exception as e:
+                    print(f"⚠️ Leave beim Disconnect fehlgeschlagen: {e}")
 
 # ===== INDEX =====
 @app.get("/", response_class=HTMLResponse)
@@ -3510,8 +3805,8 @@ async def index():
     </head>
     <body>
         <h1>🎮 What Meme</h1>
-        <p>Backend läuft erfolgreich! (Version 4.0.0)</p>
-        <p><a href="/app/">🎮 Web-Client v4 öffnen</a></p>
+        <p>Backend läuft erfolgreich! (Version 9.0.0)</p>
+        <p><a href="/app/">🎮 Web-Client v9 öffnen</a></p>
         <p><a href="/docs">Dokumentation</a> | <a href="/health">Health Check</a></p>
     </body>
     </html>

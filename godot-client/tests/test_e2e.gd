@@ -31,12 +31,6 @@ var _expect_round := 0
 var fails := 0
 var passes := 0
 var _closed_printed: Dictionary = {}
-var _gl: GoogleLogin
-var _gl_result: Array = []
-var _fake_client: StreamPeerTCP
-var _fake_mock_sent := false
-var _fake_code_sent := false
-var _fake_response := ""
 
 func _initialize() -> void:
 	g = load("res://scripts/global.gd").new()
@@ -68,11 +62,6 @@ func _process(_delta: float) -> bool:
 						_closed_printed[p] = true
 						print("  ⚠️ %s WS CLOSED code=%d reason=%s" % [p, peer.get_close_code(), peer.get_close_reason()])
 
-	if _gl != null:
-		_gl._poll()
-	if _fake_client != null:
-		_fake_client.poll()
-
 	if phase == -1:
 		if _cond.is_valid() and _cond.call():
 			phase = _next_phase
@@ -96,8 +85,6 @@ func _process(_delta: float) -> bool:
 			28: _check_code_login(0) ; _send_code_login(0, login_codes.get(names[0], ""), 29)
 			29: _check_code_reuse_rejected() ; _send_password_login(0, 30)
 			30: _check_password_login(0) ; _send_guest(24)
-			11: _google_callback()
-			12: _check_google() ; _create_room()
 			13: _open_ws()
 			14: _join_room()
 			15: _start_game()
@@ -105,13 +92,9 @@ func _process(_delta: float) -> bool:
 			17: _vote()
 			18: _after_round()
 			19: _final_checks()
-			20: _google_client_start()
-			21: _google_client_connect()
-			22: _google_client_check_page()
-			23: _google_client_wait()
 			24: _check_guest() ; _send_guest_stats(25)
-			25: _check_guest_stats() ; _google_start()
-			26: _done()
+			25: _check_guest_stats() ; _create_room()
+			20: _done()
 	return false
 
 # ─────────────── HTTP-Helfer ───────────────
@@ -311,99 +294,178 @@ func _start_game() -> void:
 	_wait(_all_have_round_started, 16)
 
 func _submit_memes() -> void:
-	passes += 1
-	print("  ✅ Runde %d gestartet - Memes einsenden" % _expect_round)
+	print("Runde %d gestartet - alle 3 Spieler senden ein..." % _expect_round)
 	for n in names:
 		var rm := _msg_by_name(n, "round_started", _expect_round)
 		if rm.is_empty():
 			_fail("Kein round_started für %s" % n)
 			return
-		if str(rm.get("judge_id", "")) == str(ids[n]):
-			continue
+		for key in ["judge_id", "judge_index", "judge"]:
+			if rm.has(key):
+				_fail("round_started enthält noch %s (v9: kein Richter)" % key)
+				return
 		var memes: Array = rm.get("memes", [])
-		if memes.is_empty():
-			_fail("Keine Memes in round_started")
+		if memes.size() < 3:
+			_fail("Zu wenige Memes in round_started: %d" % memes.size())
 			return
-		var mid := int(memes[0].get("id", 0))
+		var pidx := names.find(n)
+		var mid := int(memes[pidx % memes.size()].get("id", 0))
 		if n == names[0]:
 			g.send_ws({"event": "submit_meme", "meme_id": mid})
 		else:
 			ws[_key(n)].send_text(JSON.stringify({"event": "submit_meme", "meme_id": mid}))
+	passes += 1
+	print("  ✅ Alle 3 Spieler haben Memes eingesendet (Runde %d)" % _expect_round)
 	_wait(_all_have_voting_started, 17)
 
 func _vote() -> void:
-	passes += 1
-	print("  ✅ Alle haben eingesendet - Abstimmen")
+	print("Runde %d: alle 3 Spieler stimmen ab..." % _expect_round)
 	for n in names:
 		var vm := _msg_by_name(n, "voting_started", _expect_round)
 		if vm.is_empty():
 			_fail("Kein voting_started für %s" % n)
 			return
+		for key in ["judge_id", "judge_index", "judge"]:
+			if vm.has(key):
+				_fail("voting_started enthält noch %s (v9: kein Richter)" % key)
+				return
 		var subs: Array = vm.get("submissions", [])
-		var my_id := str(ids[n])
-		var i_am_submitter := false
+		if subs.size() != 3:
+			_fail("voting_started: nicht alle 3 Einsendungen (%d) für %s" % [subs.size(), n])
+			return
 		for s in subs:
-			if str(s.get("player_id", "")) == my_id:
-				i_am_submitter = true
+			if s.has("judge"):
+				_fail("submit-Eintrag enthält noch judge")
+				return
+		var pidx := names.find(n)
+		var my_id := str(ids[n])
 		var target := ""
-		if i_am_submitter:
-			for s in subs:
-				if str(s.get("player_id", "")) != my_id:
-					target = str(s.get("player_id", ""))
-					break
-		elif subs.size() > 0:
-			target = str(subs[0].get("player_id", ""))
-		if target == "":
-			_fail("Kein gültiges Abstimmungsziel für %s. vm=%s subs=%s my_id=%s" % [n, str(vm), str(subs), my_id])
+		if _expect_round == 1:
+			# Zyklisch: p1→p2, p2→p3, p3→p1 → alle je 1 Stimme → volles Patt
+			target = str(ids[names[(pidx + 1) % names.size()]])
+		else:
+			# Runde 2: Host (p1) bekommt 2 Stimmen, p2 bekommt 1
+			target = str(ids[names[1]]) if pidx == 0 else str(ids[names[0]])
+		var valid := false
+		for s in subs:
+			if str(s.get("player_id", "")) == target:
+				valid = true
+		if not valid or target == my_id:
+			_fail("Ungültiges Abstimmungsziel %s für %s (subs=%s)" % [target, n, str(subs)])
 			return
 		if n == names[0]:
 			g.send_ws({"event": "vote", "target_player_id": target})
 		else:
 			ws[_key(n)].send_text(JSON.stringify({"event": "vote", "target_player_id": target}))
+	passes += 1
+	print("  ✅ Alle 3 Spieler haben abgestimmt (Runde %d)" % _expect_round)
 	_wait(_all_have_round_result, 18)
 
 func _after_round() -> void:
-	passes += 1
 	var rr := _msg_by_name(names[0], "round_result", _expect_round)
-	print("  ✅ Runde %d beendet - Gewinner: %s" % [_expect_round, str(rr.get("winner_name", "?"))])
-
+	if rr.is_empty():
+		_fail("Kein round_result für Runde %d" % _expect_round)
+		return
+	var host_id := str(ids[names[0]])
 	var scores: Dictionary = rr.get("scores", {})
 	var room: Dictionary = rr.get("room", {})
-	var rounds_limit := int(room.get("rounds_limit", 0))
-	var round_no := int(room.get("current_round", 0))
-	var over := false
-	if rounds_limit > 0 and round_no >= rounds_limit:
-		over = true  # Runden-Limit erreicht
-	elif rounds_limit == 0:
-		for s in scores.values():
-			if int(s) >= 2:
-				over = true
-	if over:
-		_wait(_all_have_game_over, 19)
-	else:
+	for key in ["judge_id", "judge_index", "judge"]:
+		if rr.has(key):
+			_fail("round_result enthält noch %s (v9: kein Richter)" % key)
+			return
+	if _expect_round == 1:
+		var winner_ids: Array = rr.get("winner_ids", [])
+		if not bool(rr.get("is_tie", false)) or not bool(rr.get("is_full_tie", false)):
+			_fail("Runde 1 muss volles Patt sein: %s" % str(rr))
+			return
+		if str(rr.get("winner_id", "x")) != "":
+			_fail("Runde 1: winner_id muss bei Patt leer sein")
+			return
+		if winner_ids.size() != 3:
+			_fail("Runde 1: 3 winner_ids erwartet: %s" % str(winner_ids))
+			return
+		if int(rr.get("points_awarded", 0)) != 3 or int(rr.get("top_votes", 0)) != 1:
+			_fail("Runde 1: points_awarded/top_votes falsch: %s" % str(rr))
+			return
+		for n in names:
+			if int(scores.get(str(ids[n]), -1)) != 1:
+				_fail("Runde 1: nicht alle Spieler +1: %s" % str(scores))
+				return
+		if bool(rr.get("is_final", true)):
+			_fail("Runde 1 darf nicht final sein")
+			return
+		if int(room.get("current_round", 0)) != 1:
+			_fail("Runde 1: current_round falsch: %s" % str(room.get("current_round", 0)))
+			return
+		passes += 1
+		print("  ✅ Runde 1 beendet: volles Patt, alle +1 (scores=%s)" % str(scores))
 		g.send_ws({"event": "next_round"})
-		_expect_round += 1
+		_expect_round = 2
 		_wait(_all_have_round_started, 16)
+	else:
+		var winner_ids2: Array = rr.get("winner_ids", [])
+		if bool(rr.get("is_tie", true)) or bool(rr.get("is_full_tie", true)):
+			_fail("Runde 2 darf kein Patt sein: %s" % str(rr))
+			return
+		if str(rr.get("winner_id", "")) != host_id or winner_ids2.size() != 1 or str(winner_ids2[0]) != host_id:
+			_fail("Runde 2: Host muss alleiniger Gewinner sein: %s" % str(rr))
+			return
+		if int(rr.get("top_votes", 0)) != 2 or int(rr.get("points_awarded", 0)) != 1:
+			_fail("Runde 2: top_votes/points_awarded falsch")
+			return
+		if int(scores.get(host_id, 0)) != 2 or int(scores.get(str(ids[names[1]]), 0)) != 1 or int(scores.get(str(ids[names[2]]), 0)) != 1:
+			_fail("Runde 2: scores falsch: %s" % str(scores))
+			return
+		if not bool(rr.get("is_final", false)):
+			_fail("Runde 2 muss final sein (is_final)")
+			return
+		passes += 1
+		print("  ✅ Runde 2 beendet: %s gewinnt allein (scores=%s)" % [str(rr.get("winner_name", "?")), str(scores)])
+		_wait(_all_have_game_over, 19)
 
 func _final_checks() -> void:
-	passes += 1
 	var go := _msg_by_name(names[0], "game_over", 0)
-	var winner_id := str(go.get("winner_id", ""))
+	if go.is_empty():
+		_fail("Kein game_over erhalten")
+		return
+	var host_id := str(ids[names[0]])
 	var scores: Dictionary = go.get("scores", {})
 	var room: Dictionary = go.get("room", {})
-	print("  ✅ Spiel vorbei! Gewinner: %s" % str(go.get("winner_name", "?")))
-	if winner_id.is_empty() or not scores.has(winner_id):
-		_fail("game_over ohne gültigen Gewinner")
+	if str(go.get("winner_id", "")) != host_id:
+		_fail("game_over: winner_id falsch: %s" % str(go.get("winner_id", "")))
 		return
-	# Gewinner muss die höchste Punktzahl haben
+	var winner_ids: Array = go.get("winner_ids", [])
+	if winner_ids.size() != 1 or str(winner_ids[0]) != host_id:
+		_fail("game_over: winner_ids falsch: %s" % str(winner_ids))
+		return
+	if bool(go.get("is_tie", true)):
+		_fail("game_over: darf kein geteilter Sieg sein")
+		return
+	if str(go.get("winner_name", "")) != names[0]:
+		_fail("game_over: winner_name falsch: %s" % str(go.get("winner_name", "")))
+		return
+	for key in ["judge_id", "judge_index", "judge"]:
+		if go.has(key):
+			_fail("game_over enthält noch %s" % key)
+			return
+	passes += 1
+	print("  ✅ Spiel vorbei! Sieger: %s" % str(go.get("winner_name", "?")))
+
+	var expected := {host_id: 2, str(ids[names[1]]): 1, str(ids[names[2]]): 1}
+	for k in expected:
+		if int(scores.get(k, -1)) != int(expected[k]):
+			_fail("game_over: scores falsch: %s (erwartet %s)" % [str(scores), str(expected)])
+			return
+	passes += 1
+	print("  ✅ Endstand korrekt (%s)" % str(scores))
+
 	var max_score := 0
 	for s in scores.values():
 		max_score = maxi(max_score, int(s))
-	if int(scores[winner_id]) != max_score:
+	if int(scores.get(host_id, 0)) != max_score:
 		_fail("Gewinner hat nicht die höchste Punktzahl: %s" % str(scores))
 		return
 	passes += 1
-	print("  ✅ Gewinner hat die höchste Punktzahl (%d)" % int(scores[winner_id]))
 	if int(room.get("current_round", 0)) != 2:
 		_fail("Spiel endete nicht nach 2 Runden: %s" % str(room.get("current_round", 0)))
 		return
@@ -421,130 +483,11 @@ func _final_checks() -> void:
 	)
 	_wait(func(): return g.texture_cache.has(g.API_BASE + url) or g.texture_failed.has(g.API_BASE + url), 20)
 
-# ─────────────── Google-Login (Backend-Mock) ───────────────
-var _google_state := ""
-var _google_email := ""
-
-func _google_start() -> void:
-	print("Google-Login starten (Mock)...")
-	_http(HTTPClient.METHOD_GET, "/api/auth/google/url?port=8451", null)
-	_wait(func(): return _http_done, 11)
-
-func _google_callback() -> void:
-	if _http_code != 200:
-		_fail("Google-URL: HTTP %d (%s)" % [_http_code, _http_text.left(120)])
-		return
-	var data = JSON.parse_string(_http_text)
-	if data is Dictionary and data.has("state"):
-		_google_state = str(data["state"])
-		passes += 1
-		print("  ✅ Google-URL erhalten (state=%s)" % _google_state.left(8) + "...")
-	else:
-		_fail("Google-URL ohne state")
-		return
-	_google_email = "googlemock%s@test.de" % ts
-	_http(HTTPClient.METHOD_POST, "/api/auth/google/callback",
-		{"code": _google_email, "state": _google_state, "port": 8451})
-	_wait(func(): return _http_done, 12)
-
-func _check_google() -> void:
-	if _http_code != 200:
-		_fail("Google-Callback: HTTP %d (%s)" % [_http_code, _http_text.left(120)])
-		return
-	var data = JSON.parse_string(_http_text)
-	if data is Dictionary and data.has("access_token"):
-		var u: Dictionary = data.get("user", {})
-		if str(u.get("email", "")) != _google_email:
-			_fail("Google-User E-Mail falsch: %s" % str(u.get("email", "")))
-			return
-		if bool(u.get("is_verified", false)) != true:
-			_fail("Google-User nicht verifiziert")
-			return
-		passes += 1
-		print("  ✅ Google-Login erfolgreich (%s)" % _google_email)
-	else:
-		_fail("Google-Callback ohne access_token")
-		return
-
-func _google_client_start() -> void:
-	print("GoogleLogin-Klasse testen (Client-Flow mit simuliertem Browser)...")
-	_gl = GoogleLogin.new()
-	_gl.completed.connect(func(ok, msg): _gl_result = [ok, msg])
-	_gl.start(8452, false)  # ohne echten Browser
-	_wait(_gl_ready, 21)
-
-func _gl_ready() -> bool:
-	return _gl != null and _gl._server != null and _gl._server.is_listening()
-
-func _google_client_connect() -> void:
-	passes += 1
-	print("  ✅ Lokaler Server läuft - simuliere Browser (lädt Mock-Loginseite)")
-	_fake_client = StreamPeerTCP.new()
-	var err := _fake_client.connect_to_host("127.0.0.1", 8452)
-	if err != OK:
-		_fail("Test-Browser kann nicht verbinden")
-		return
-	_wait(_fake_send_mock, 22)
-
-func _fake_send_mock() -> bool:
-	if _fake_client == null:
-		return false
-	_fake_client.poll()
-	if _fake_client.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-		if not _fake_mock_sent:
-			_fake_mock_sent = true
-			var st: String = _gl._state
-			var req := "GET /mock-google?state=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % st.uri_encode()
-			_fake_client.put_data(req.to_utf8_buffer())
-		while _fake_client.get_available_bytes() > 0:
-			_fake_response += _fake_client.get_utf8_string(_fake_client.get_available_bytes())
-		return _fake_response.contains("HTTP/1.1 200") and _fake_response.contains("</html>")
-	return false
-
-func _google_client_check_page() -> void:
-	if not (_fake_response.contains("type=\"email\"") or _fake_response.contains("mock-google")):
-		_fail("Mock-Loginseite fehlt im HTML")
-		return
-	passes += 1
-	print("  ✅ Mock-Loginseite mit Formular ausgeliefert")
-	_fake_client = StreamPeerTCP.new()
-	var err := _fake_client.connect_to_host("127.0.0.1", 8452)
-	if err != OK:
-		_fail("Test-Browser (2. Verbindung) fehlgeschlagen")
-		return
-	_wait(_fake_send_code, 23)
-
-func _fake_send_code() -> bool:
-	if _fake_client == null:
-		return false
-	_fake_client.poll()
-	if _fake_client.get_status() == StreamPeerTCP.STATUS_CONNECTED:
-		if not _fake_code_sent:
-			_fake_code_sent = true
-			var st: String = _gl._state
-			var code := "googleclient%s@test.de" % ts
-			var req := "GET /?code=%s&state=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" % [code.uri_encode(), st.uri_encode()]
-			_fake_client.put_data(req.to_utf8_buffer())
-		return true
-	return false
-
-func _google_client_wait() -> void:
-	_wait(_gl_finished, 26)
-
-func _gl_finished() -> bool:
-	return _gl != null and _gl.is_finished()
-
 func _done() -> void:
-	# GoogleLogin-Ergebnis prüfen
-	if not _gl_result.is_empty():
-		if _gl_result[0] == true:
-			passes += 1
-			print("  ✅ GoogleLogin-Klasse: %s" % str(_gl_result[1]))
-		else:
-			fails += 1
-			print("❌ GoogleLogin-Klasse fehlgeschlagen: %s" % str(_gl_result[1]))
-	g.send_ws({"event": "leave_room"})
+	if g.is_ws_open():
+		g.send_ws({"event": "leave_room"})
 	g.close_ws()
+	g.logout()
 	for p in ["p2", "p3"]:
 		if ws.has(p):
 			ws[p].close()

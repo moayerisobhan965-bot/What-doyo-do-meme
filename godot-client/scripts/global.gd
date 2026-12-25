@@ -13,12 +13,13 @@ signal ws_error(message: String)
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
 const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
-const VERSION := "8.0.0"
+const VERSION := "9.0.0"
 const SESSION_PATH := "user://session.json"
 const WEB_SESSION_KEY := "whatmeme_session"
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
 const HTTP_TIMEOUT := 15.0
+const TEXTURE_CACHE_MAX := 80
 
 var API_BASE: String
 var WS_BASE: String
@@ -34,6 +35,7 @@ var room: Dictionary = {}
 var player_id := ""
 var room_code := ""
 var last_error := ""
+var auth_notice := ""
 
 # WebSocket
 var _ws: WebSocketPeer
@@ -53,9 +55,12 @@ var _session_epoch := 0
 
 # Bild-Warteschlange (mehrere parallele Downloads für flüssiges Laden)
 var _img_requests: Array[HTTPRequest] = []
-var _img_queue: Array[Dictionary] = []
-var _img_in_flight: Dictionary = {}   # pool index -> {"url": String, "cb": Callable}
-var texture_cache: Dictionary = {}    # url -> ImageTexture
+var _img_queue: Array[String] = []
+var _img_in_flight: Dictionary = {}   # pool index -> url
+var _img_waiters: Dictionary = {}     # url -> Array[Callable]
+var _img_queued: Dictionary = {}      # url -> true (wartet in _img_queue)
+var _texture_order: Array[String] = []
+var texture_cache: Dictionary = {}    # url -> ImageTexture (LRU, begrenzt)
 var texture_failed: Dictionary = {}   # url -> true (nur bei 404)
 
 func _ready() -> void:
@@ -90,17 +95,26 @@ func is_guest() -> bool:
 	# Gast-Konten haben immer eine @guest.local E-Mail-Adresse
 	return str(user.get("email", "")).ends_with("@guest.local")
 
+func _user_id_str(u: Dictionary) -> String:
+	var raw = u.get("id", "")
+	if raw is int or raw is float:
+		return str(int(raw))
+	var s := str(raw).strip_edges()
+	if s.is_valid_int():
+		return str(int(s))
+	return ""
+
 func set_auth(tok: String, u: Dictionary, refresh_tok: String = "") -> void:
 	token = tok
 	if refresh_tok != "":
 		refresh_token = refresh_tok
 	user = u
-	player_id = str(int(u.get("id", 0)))
+	player_id = _user_id_str(u)
 	save_session()
 
 func update_user(u: Dictionary) -> void:
 	user = u
-	player_id = str(int(u.get("id", 0)))
+	player_id = _user_id_str(u)
 	save_session()
 
 # ─────────────────── Persistente Session (Web + App) ───────────────────
@@ -158,7 +172,7 @@ func _parse_session_text(text: String) -> bool:
 	token = access
 	refresh_token = refresh
 	user = data.get("user", {}) if data.get("user") is Dictionary else {}
-	player_id = str(int(user.get("id", 0)))
+	player_id = _user_id_str(user)
 	return true
 
 func load_session() -> bool:
@@ -178,6 +192,7 @@ func clear_session() -> void:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SESSION_PATH))
 
 func _clear_auth_state() -> void:
+	close_ws()
 	token = ""
 	refresh_token = ""
 	user = {}
@@ -187,6 +202,15 @@ func _clear_auth_state() -> void:
 	room_code = ""
 	last_error = ""
 	clear_session()
+
+func _abort_http() -> void:
+	if _http != null:
+		_http.cancel_request()
+	_busy = false
+	_current = {}
+	_refreshing = false
+	_refresh_original = {}
+	_queue.clear()
 
 func _send_logout_request(refresh_tok: String) -> void:
 	if refresh_tok == "":
@@ -210,11 +234,19 @@ func logout() -> void:
 	var old_refresh := refresh_token
 	close_ws()
 	_session_epoch += 1
+	_abort_http()
 	_clear_auth_state()
-	_queue.clear()
-	_refresh_original = {}
 	# Serverseitig die Keycloak-Sitzung beenden (Refresh-Token widerrufen).
 	_send_logout_request(old_refresh)
+
+func _route_after_expiry() -> void:
+	if not is_inside_tree():
+		return
+	var scene := get_tree().current_scene
+	if scene != null and str(scene.scene_file_path).ends_with("main_menu.tscn"):
+		return
+	auth_notice = "Bitte melde dich erneut an."
+	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 
 # ─────────────────────────── HTTP ───────────────────────────
 func http(method: int, path: String, body: Variant = null, cb: Callable = Callable()) -> void:
@@ -298,18 +330,22 @@ func _handle_refresh_done(result: int, code: int, body: PackedByteArray) -> void
 				refresh_token = str(data["refresh_token"])
 			if data.get("user") is Dictionary:
 				user = data["user"]
-				player_id = str(int(user.get("id", 0)))
+				player_id = _user_id_str(user)
 			save_session()
 			original["_auth_retried"] = true
 			_current = original
 			_send_current()
 			return
 	if result == OK and (code == 400 or code == 401 or code == 403):
-		# Refresh-Token ungültig/abgelaufen -> Sitzung wirklich beendet
+		# Refresh-Token ungültig/abgelaufen -> Sitzung wirklich beendet.
+		# Der ursprüngliche Aufrufer erhält noch seinen 401/400-Code, danach
+		# wird (außer im Login-Screen) zur Anmeldung umgeleitet.
 		_clear_auth_state()
+		_queue.clear()
 		_current = original
 		_finish_http(_refresh_original_result, _refresh_original_code,
 			PackedStringArray(["Content-Type: application/json"]), _refresh_original_body)
+		call_deferred("_route_after_expiry")
 		return
 	# Netzwerk-/Serverfehler: Session nicht löschen, Aufrufer bekommt "keine Verbindung"
 	_current = original
@@ -333,15 +369,47 @@ func fetch_texture(url: String, cb: Callable = Callable()) -> void:
 	if url.begins_with("/"):
 		url = API_BASE + url
 	if texture_cache.has(url):
+		var cached: ImageTexture = texture_cache[url]
+		_touch_texture(url)
 		if cb.is_valid():
-			cb.call(texture_cache[url])
+			cb.call(cached)
 		return
 	if texture_failed.has(url):
 		if cb.is_valid():
 			cb.call(null)
 		return
-	_img_queue.append({"url": url, "cb": cb})
+	var waiters: Array = _img_waiters.get(url, [])
+	if cb.is_valid():
+		waiters.append(cb)
+	_img_waiters[url] = waiters
+	# Bereits geplant oder unterwegs? Dann nur auf das Ergebnis warten.
+	if _img_queued.has(url) or _img_is_in_flight(url):
+		return
+	_img_queued[url] = true
+	_img_queue.append(url)
 	_drain_img_queue()
+
+func _img_is_in_flight(url: String) -> bool:
+	for i in _img_requests.size():
+		if str(_img_in_flight.get(i, "")) == url:
+			return true
+	return false
+
+func _touch_texture(url: String) -> void:
+	if not texture_cache.has(url):
+		return
+	_texture_order.erase(url)
+	_texture_order.append(url)
+
+func _store_texture(url: String, tex: ImageTexture) -> void:
+	texture_cache[url] = tex
+	_texture_order.erase(url)
+	_texture_order.append(url)
+	while _texture_order.size() > TEXTURE_CACHE_MAX:
+		var old: String = _texture_order.pop_front()
+		texture_cache.erase(old)
+		if texture_failed.has(old):
+			texture_failed.erase(old)
 
 func _drain_img_queue() -> void:
 	if _img_queue.is_empty():
@@ -351,23 +419,28 @@ func _drain_img_queue() -> void:
 			return
 		if _img_in_flight.has(i):
 			continue
+		var url: String = _img_queue.pop_front()
+		_img_queued.erase(url)
+		if texture_cache.has(url):
+			_resolve_img_waiters(url, texture_cache[url])
+			continue
+		if texture_failed.has(url):
+			_resolve_img_waiters(url, null)
+			continue
 		var req: HTTPRequest = _img_requests[i]
-		var job: Dictionary = _img_queue.pop_front()
-		_img_in_flight[i] = job
-		var err := req.request(job["url"], PackedStringArray(), HTTPClient.METHOD_GET)
+		_img_in_flight[i] = url
+		var err := req.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
 		if err != OK:
 			_img_in_flight.erase(i)
-			_finish_img(job, 0, PackedByteArray())
+			_finish_img(url, 0, PackedByteArray())
 
 func _on_img_done(_r: int, code: int, _h: PackedStringArray, body: PackedByteArray, idx: int) -> void:
-	var job: Dictionary = _img_in_flight.get(idx, {})
+	var url := str(_img_in_flight.get(idx, ""))
 	_img_in_flight.erase(idx)
-	if not job.is_empty():
-		_finish_img(job, code, body)
+	if url != "":
+		_finish_img(url, code, body)
 
-func _finish_img(req: Dictionary, code: int, body: PackedByteArray) -> void:
-	var url: String = req.get("url", "")
-	var cb: Callable = req.get("cb", Callable())
+func _finish_img(url: String, code: int, body: PackedByteArray) -> void:
 	var tex: ImageTexture = null
 	if code == 200 and body.size() > 0:
 		var img := Image.new()
@@ -386,12 +459,18 @@ func _finish_img(req: Dictionary, code: int, body: PackedByteArray) -> void:
 		if loaded == OK:
 			tex = ImageTexture.create_from_image(img)
 	if tex != null:
-		texture_cache[url] = tex
+		_store_texture(url, tex)
 	elif code == 404:
 		texture_failed[url] = true
-	if cb.is_valid():
-		cb.call(tex)
+	_resolve_img_waiters(url, tex)
 	_drain_img_queue()
+
+func _resolve_img_waiters(url: String, tex: ImageTexture) -> void:
+	var waiters: Array = _img_waiters.get(url, [])
+	_img_waiters.erase(url)
+	for cb in waiters:
+		if cb is Callable and cb.is_valid():
+			cb.call(tex)
 
 # ─────────────────────────── WebSocket ───────────────────────────
 func connect_ws(code: String) -> void:

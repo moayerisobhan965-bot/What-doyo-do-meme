@@ -126,7 +126,7 @@ func _on_ws_message(msg: Dictionary) -> void:
 		Global.room = msg["room"]
 
 	match event:
-		"room_joined", "room_state", "player_left", "game_started":
+		"room_joined", "room_state", "room_update", "player_left", "game_started":
 			_render_room()
 		"round_started", "voting_started", "round_result":
 			# Spiel läuft - zur Spielszene wechseln
@@ -135,6 +135,10 @@ func _on_ws_message(msg: Dictionary) -> void:
 			get_tree().change_scene_to_file("res://scenes/game_over.tscn")
 		"error":
 			_set_status("❌ " + str(msg.get("message", "Fehler")), UI.RED)
+			if str(Global.room.get("host_id", "")) == Global.player_id:
+				var pcount: int = Global.room.get("players", []).size()
+				if _start_button != null:
+					_start_button.disabled = pcount < 2
 
 	# Wenn der Raum schon läuft (Rejoin): direkt ins Spiel
 	if not Global.room.is_empty():
@@ -159,6 +163,7 @@ func _render_room() -> void:
 
 	# Spielerliste neu aufbauen
 	for child in _players_box.get_children():
+		_players_box.remove_child(child)
 		child.queue_free()
 
 	var players: Array = Global.room.get("players", [])
@@ -168,10 +173,13 @@ func _render_room() -> void:
 	_start_button.visible = is_host
 	_start_button.disabled = players.size() < 2
 	if is_host:
+		_start_button.disabled = players.size() < 2
 		if players.size() < 2:
 			_set_status("Warte auf Spieler... (mind. 2 nötig)")
 		else:
 			_set_status("Du bist der Host - starte das Spiel!")
+	else:
+		_set_status("Warte auf den Host...")
 
 	for p in players:
 		var pid := str(p.get("id", ""))
@@ -200,6 +208,9 @@ func _render_room() -> void:
 		row.add_child(score_label)
 
 func _on_start_pressed() -> void:
+	if _start_button.disabled:
+		return
+	_start_button.disabled = true
 	Global.send_ws({"event": "start_game"})
 	_set_status("Spiel wird gestartet...")
 
@@ -230,6 +241,8 @@ func _on_friends_for_invite(_result: int, code: int, text: String) -> void:
 	for i in _friends_cache.size():
 		var f: Dictionary = _friends_cache[i]
 		_friends_option.add_item(str(f.get("username", "?")), i)
+	if _friends_option.item_count > 0:
+		_friends_option.select(0)
 	_set_status("Freund auswählen und einladen.", UI.MUTED)
 
 func _on_invite_send_pressed() -> void:
@@ -265,11 +278,14 @@ func _error_text(code: int, text: String) -> String:
 func _on_leave_pressed() -> void:
 	Global.send_ws({"event": "leave_room"})
 	Global.close_ws()
+	Global.room = {}
+	Global.room_code = ""
 	get_tree().change_scene_to_file("res://scenes/home.tscn")
 
 func _on_ws_closed() -> void:
-	_set_status("❌ Verbindung zum Server verloren.", UI.RED)
 	Global.close_ws()
+	Global.room = {}
+	Global.room_code = ""
 	get_tree().change_scene_to_file("res://scenes/home.tscn")
 
 func _on_ws_error(message: String) -> void:

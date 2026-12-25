@@ -12,6 +12,8 @@ var _selected_ids: Array = []
 var _messages: Array = []
 var _poll_timer := 0.0
 var _fetching := false
+var _fetch_pending := false
+var _fetch_gen := 0
 var _sending := false
 var _has_selection := false
 
@@ -23,12 +25,12 @@ func _ready() -> void:
 	Global.http(HTTPClient.METHOD_GET, "/api/friends", null, _on_friends_result)
 
 func _process(delta: float) -> void:
-	if _selected_ids.is_empty() or _fetching:
+	if _selected_ids.is_empty():
 		return
 	_poll_timer += delta
 	if _poll_timer >= 2.0:
 		_poll_timer = 0.0
-		_fetch_messages()
+		_request_fetch()
 
 func _build_ui() -> void:
 	add_child(UI.background())
@@ -133,30 +135,59 @@ func _on_friend_toggled(pressed: bool, fid: int) -> void:
 		_has_selection = true
 		_set_status("%d Freund(e) ausgewählt." % _selected_ids.size(), UI.GREEN)
 		_poll_timer = 0.0
-		_fetch_messages()
+		_request_fetch()
+	if _selected_ids.is_empty():
+		_fetch_gen += 1
+		_fetch_pending = false
+		_messages.clear()
+		_render_messages()
 
-func _ids_param() -> String:
+func _ids_param(ids: Array) -> String:
 	var parts := PackedStringArray()
-	for fid in _selected_ids:
+	for fid in ids:
 		parts.append(str(int(fid)))
 	return ",".join(parts)
 
-func _fetch_messages() -> void:
-	if _selected_ids.is_empty() or _fetching:
+func _request_fetch() -> void:
+	if _selected_ids.is_empty():
+		_fetch_pending = false
+		return
+	_fetch_gen += 1
+	_fetch_pending = true
+	if not _fetching:
+		_start_fetch()
+
+func _start_fetch() -> void:
+	if _selected_ids.is_empty():
+		_fetching = false
+		_fetch_pending = false
 		return
 	_fetching = true
-	Global.http(HTTPClient.METHOD_GET, "/api/chat/friends?friend_ids=" + _ids_param(), null, _on_fetch_result)
+	_fetch_pending = false
+	var gen := _fetch_gen
+	var ids: Array = _selected_ids.duplicate()
+	Global.http(HTTPClient.METHOD_GET, "/api/chat/friends?friend_ids=" + _ids_param(ids),
+		null, _on_fetch_result.bind(gen))
 
-func _on_fetch_result(_result: int, code: int, text: String) -> void:
+func _on_fetch_result(_result: int, code: int, text: String, gen: int) -> void:
 	_fetching = false
+	if gen != _fetch_gen:
+		# Auswahl hat sich während der Anfrage geändert → alte Antwort verwerfen
+		if not _selected_ids.is_empty():
+			_start_fetch()
+		return
 	if code != 200:
 		if _has_selection:
 			_set_status(_error_text(code, text), UI.RED)
-		return
-	var data = JSON.parse_string(text)
-	if data is Dictionary and data.get("messages") is Array:
-		_messages = data["messages"]
-		_render_messages()
+	else:
+		var data = JSON.parse_string(text)
+		if data is Dictionary and data.get("messages") is Array:
+			_messages = data["messages"]
+			_render_messages()
+	if _fetch_pending and not _selected_ids.is_empty():
+		_fetch_pending = false
+		_fetch_gen += 1
+		_start_fetch()
 
 func _on_send_pressed() -> void:
 	if _sending:
@@ -177,7 +208,7 @@ func _on_send_result(_result: int, code: int, text: String) -> void:
 	_send_button.disabled = false
 	if code == 200:
 		_input.text = ""
-		_fetch_messages()
+		_request_fetch()
 	else:
 		_set_status(_error_text(code, text), UI.RED)
 

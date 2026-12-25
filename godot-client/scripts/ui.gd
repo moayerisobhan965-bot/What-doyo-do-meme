@@ -11,6 +11,40 @@ const GOLD := Color("FFC107")
 const TEXT := Color("eaeaea")
 const MUTED := Color("aab3c5")
 
+# Emoji-Fallback (Web hat keine System-Emoji-Schrift -> sonst Tofu-Boxen)
+const EMOJI_FONT_PATH := "res://assets/fonts/NotoColorEmoji-subset.bin"
+var _ui_font: Font = null
+
+func _ready() -> void:
+	_setup_ui_font()
+
+func _setup_ui_font() -> void:
+	var emoji_font := _load_emoji_font()
+	if emoji_font == null:
+		return
+	var base_font: Font = ThemeDB.fallback_font
+	if base_font == null:
+		return
+	var combined := FontVariation.new()
+	combined.base_font = base_font
+	combined.fallbacks = [emoji_font]
+	_ui_font = combined
+	var tree := get_tree()
+	if tree != null and tree.root != null:
+		var t := Theme.new()
+		t.default_font = combined
+		tree.root.theme = t
+
+func _load_emoji_font() -> Font:
+	# Rohdatei aus dem Export (kein Import nötig, identisch auf Web/Android)
+	var f := FontFile.new()
+	if f.load_dynamic_font(EMOJI_FONT_PATH) == OK:
+		return f
+	var res = load(EMOJI_FONT_PATH)
+	if res is Font:
+		return res
+	return null
+
 func background() -> ColorRect:
 	var r := ColorRect.new()
 	r.color = BG

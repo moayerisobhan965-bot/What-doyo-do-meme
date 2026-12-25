@@ -1,12 +1,34 @@
 """
-API Tests
-Testet die REST API Endpunkte
+API Tests (v9)
+Testet die REST API Endpunkte ohne echte Datenbank/Redis (Store wird gemockt).
 """
-import pytest
-from fastapi.testclient import TestClient
-from app.main import app
+import importlib.util
+import sys
+from pathlib import Path
 
-client = TestClient(app)
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("whatmeme_backend", BACKEND_DIR / "backend.py")
+backend = importlib.util.module_from_spec(_spec)
+sys.modules["whatmeme_backend"] = backend
+_spec.loader.exec_module(backend)
+
+client = TestClient(backend.app)
+
+
+class _FakeStore:
+    def __init__(self):
+        self.data = {}
+
+    async def get_json(self, key):
+        return self.data.get(key)
+
+    async def set_json(self, key, value, ttl=3600):
+        self.data[key] = value
 
 
 class TestHealthCheck:
@@ -17,14 +39,17 @@ class TestHealthCheck:
         response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
-        assert data["status"] == "healthy"
+        assert data["status"] in ("healthy", "degraded")
         assert data["app"] == "What Meme"
+        assert data["version"] == "9.0.0"
         assert "database" in data
         assert "redis" in data
+        cc = response.headers.get("cache-control", "").lower()
+        assert "no-store" in cc and "no-transform" in cc
 
 
 class TestAuthEndpoints:
-    """Testet Auth Endpoints"""
+    """Testet Auth-Endpunkte (Validierung vor DB-Zugriff)"""
 
     def test_register_missing_fields(self):
         """Registrierung ohne E-Mail sollte 422 zurückgeben"""
@@ -35,13 +60,14 @@ class TestAuthEndpoints:
         assert response.status_code == 422
 
     def test_register_invalid_email(self):
-        """Registrierung mit ungültiger E-Mail sollte 422 zurückgeben"""
+        """Registrierung mit ungültiger E-Mail sollte 400 zurückgeben"""
         response = client.post("/api/auth/register", json={
             "email": "invalid-email",
             "username": "testuser",
             "password": "password123"
         })
-        assert response.status_code == 422
+        assert response.status_code == 400
+        assert "E-Mail" in response.json()["detail"]
 
     def test_register_invalid_password(self):
         """Registrierung mit zu kurzem Passwort sollte 422 zurückgeben"""
@@ -61,43 +87,101 @@ class TestAuthEndpoints:
         })
         assert response.status_code == 422
 
+    def test_email_code_invalid_email(self):
+        response = client.post("/api/auth/email-code/request", json={"email": "kaputt"})
+        assert response.status_code == 400
+
+    def test_login_code_invalid_email(self):
+        response = client.post("/api/auth/login-code",
+                               json={"email": "kaputt", "code": "123456"})
+        assert response.status_code == 400
+
 
 class TestGameEndpoints:
-    """Testet Game Endpoints"""
+    """Testet Game-Endpunkte"""
 
-    def test_get_memes(self):
-        """Memes sollten geladen werden können"""
+    def test_memes_data_100_real_templates(self):
+        """100 echte Memes mit öffentlichen Feldern und v=9-URLs"""
+        data = backend._public_memes()
+        assert isinstance(data, list)
+        assert len(data) == 100
+        assert len(backend.MEME_BY_ID) == 100
+        for m in data:
+            assert set(m.keys()) == {"id", "url", "width", "height", "name"}
+            assert m["url"] == f"/meme-images/{m['id']}.png?v=9"
+            assert "file" not in m and "source" not in m
+
+    def test_public_memes_route(self, monkeypatch):
+        """GET /api/memes liefert die 100 Memes aus dem Cache/Store"""
+        fake = _FakeStore()
+        monkeypatch.setattr(backend, "store", fake)
         response = client.get("/api/memes")
         assert response.status_code == 200
         data = response.json()
-        assert isinstance(data, list)
-        assert len(data) > 0
-        assert "id" in data[0]
-        assert "url" in data[0]
+        assert len(data) == 100
+        assert data[0]["url"].endswith(".png?v=9")
+        assert set(data[0].keys()) == {"id", "url", "width", "height", "name"}
+        cc = response.headers.get("cache-control", "").lower()
+        assert "no-store" in cc and "no-transform" in cc
+        # Zweiter Aufruf kommt aus dem Fake-Cache
+        assert "public:memes" in fake.data
 
-    def test_get_captions(self):
-        """Textkarten sollten geladen werden können"""
+    def test_captions_route(self, monkeypatch):
+        fake = _FakeStore()
+        monkeypatch.setattr(backend, "store", fake)
         response = client.get("/api/captions")
         assert response.status_code == 200
         data = response.json()
-        assert isinstance(data, list)
-        assert len(data) > 0
-        assert "id" in data[0]
-        assert "text" in data[0]
+        assert isinstance(data, list) and len(data) > 0
+        assert "id" in data[0] and "text" in data[0]
+
+    def test_meme_image_bytes_are_real_jpeg(self):
+        for mid in (1, 45, 100):
+            data = backend.get_meme_bytes(mid)
+            assert data[:2] == b"\xff\xd8"
+            assert len(data) > 1000
+            assert backend.get_meme_content_type(mid) == "image/jpeg"
+        assert backend.MEMES[44]["id"] == 45 and backend.MEMES[99]["id"] == 100
 
     def test_create_room(self):
         """Raum erstellen sollte 401 zurückgeben (nicht authentifiziert)"""
         response = client.post("/api/rooms", json={"max_players": 10})
         assert response.status_code == 401
+        cc = response.headers.get("cache-control", "").lower()
+        assert "no-store" in cc and "no-transform" in cc
 
     def test_get_rooms(self):
         """Räume abfragen sollte 401 zurückgeben (nicht authentifiziert)"""
         response = client.get("/api/rooms/1234")
         assert response.status_code == 401
 
+    def test_health_version(self):
+        response = client.get("/health")
+        assert response.json()["version"] == backend.settings.VERSION == "9.0.0"
+
+
+class TestUtcHelpers:
+    """Login-Codes/Verifizierung müssen unabhängig von der Server-Zeitzone funktionieren."""
+
+    def test_utc_now_is_aware(self):
+        now = backend._utcnow()
+        assert now.tzinfo is not None
+        assert now.utcoffset().total_seconds() == 0
+
+    def test_expiry_checks(self):
+        from datetime import timedelta
+
+        assert backend._is_expired(None) is True
+        assert backend._is_expired(backend._utcnow() - timedelta(seconds=1)) is True
+        assert backend._is_expired(backend._utcnow() + timedelta(minutes=5)) is False
+        naive_future = (backend._utcnow() + timedelta(minutes=5)).replace(tzinfo=None)
+        naive_past = (backend._utcnow() - timedelta(minutes=5)).replace(tzinfo=None)
+        assert backend._is_expired(naive_future) is False
+        assert backend._is_expired(naive_past) is True
+
 
 class TestUserEndpoints:
-    """Testet User Endpoints"""
+    """Testet User-Endpunkte"""
 
     def test_get_user_me(self):
         """Eigene Daten abfragen sollte 401 zurückgeben (nicht authentifiziert)"""
@@ -106,10 +190,14 @@ class TestUserEndpoints:
 
     def test_update_user(self):
         """Profil aktualisieren sollte 401 zurückgeben (nicht authentifiziert)"""
-        response = client.patch("/api/users/me", json={"username": "newname"})
+        response = client.put("/api/users/me/profile", json={"username": "newname"})
         assert response.status_code == 401
 
     def test_get_user_stats(self):
         """Statistiken abfragen sollte 401 zurückgeben (nicht authentifiziert)"""
         response = client.get("/api/users/me/stats")
+        assert response.status_code == 401
+
+    def test_friends_forbidden_without_token(self):
+        response = client.get("/api/friends")
         assert response.status_code == 401
