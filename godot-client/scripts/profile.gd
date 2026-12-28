@@ -21,6 +21,8 @@ var _avatar_buttons: Dictionary = {}
 var _avatars: Array = AVATAR_LIST_FALLBACK
 var _selected_avatar_url := "/avatars/brown_man.png"
 var _busy := false
+var _upload_button: Button
+var _custom_label: Label
 
 func _ready() -> void:
 	if not Global.is_logged_in():
@@ -28,7 +30,15 @@ func _ready() -> void:
 		return
 	_build_ui()
 	_select_avatar(_selected_avatar_url)
+	Global.avatar_picked.connect(_on_avatar_picked)
+	Global.avatar_pick_error.connect(_on_avatar_pick_error)
 	Global.http(HTTPClient.METHOD_GET, "/api/avatars", null, _on_avatars_result)
+
+func _exit_tree() -> void:
+	if Global.avatar_picked.is_connected(_on_avatar_picked):
+		Global.avatar_picked.disconnect(_on_avatar_picked)
+	if Global.avatar_pick_error.is_connected(_on_avatar_pick_error):
+		Global.avatar_pick_error.disconnect(_on_avatar_pick_error)
 
 func _build_ui() -> void:
 	add_child(UI.background())
@@ -80,6 +90,13 @@ func _build_ui() -> void:
 	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(grid)
 	_build_avatar_grid(grid)
+
+	_upload_button = UI.button_secondary("📷 Eigenes Profilbild hochladen", 23)
+	_upload_button.pressed.connect(_on_upload_pressed)
+	box.add_child(_upload_button)
+	_custom_label = UI.label("Eigenes Bild: quadratisch zugeschnitten (512×512), max. 2 MB", 17, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_custom_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_custom_label)
 
 	_status = UI.label("", 21, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -152,6 +169,10 @@ func _set_texture(texture: ImageTexture, tex: TextureRect) -> void:
 func _select_avatar(url: String) -> void:
 	_selected_avatar_url = url
 	Global.fetch_texture(url, _on_preview_texture)
+	if _custom_label != null and is_instance_valid(_custom_label):
+		var is_custom := url.begins_with("/avatars/user_")
+		_custom_label.text = "✅ Eigenes Profilbild aktiv" if is_custom else "Eigenes Bild: quadratisch zugeschnitten (512×512), max. 2 MB"
+		_custom_label.add_theme_color_override("font_color", UI.GREEN if is_custom else UI.MUTED)
 	for u in _avatar_buttons:
 		var btn: Button = _avatar_buttons[u]
 		var sb: StyleBoxFlat = UI._sb(UI.GREEN if u == url else UI.PANEL)
@@ -159,6 +180,42 @@ func _select_avatar(url: String) -> void:
 			sb.border_color = UI.GOLD
 			sb.set_border_width_all(4)
 		btn.add_theme_stylebox_override("normal", sb)
+
+func _on_upload_pressed() -> void:
+	if _busy:
+		return
+	_set_status("Bitte Bild auswählen (PNG, JPG oder WEBP)...", UI.GOLD)
+	Global.pick_avatar_image()
+
+func _on_avatar_pick_error(message: String) -> void:
+	_set_status("❌ " + message, UI.RED)
+
+func _on_avatar_picked(data_url: String) -> void:
+	if _busy:
+		return
+	_busy = true
+	if _upload_button != null:
+		_upload_button.disabled = true
+	_set_status("Profilbild wird hochgeladen...", UI.GOLD)
+	Global.upload_avatar(data_url, _on_avatar_upload_result)
+
+func _on_avatar_upload_result(_result: int, code: int, text: String) -> void:
+	_busy = false
+	if _upload_button != null:
+		_upload_button.disabled = false
+	if code == 200:
+		var data = JSON.parse_string(text)
+		if data is Dictionary and data.has("id"):
+			Global.update_user(data)
+			var custom_url := str(data.get("avatar_url", ""))
+			if custom_url != "":
+				_selected_avatar_url = custom_url
+				_select_avatar(custom_url)
+			_set_status("✅ Profilbild gespeichert!", UI.GREEN)
+		else:
+			_set_status("Unerwartete Server-Antwort.", UI.RED)
+	else:
+		_set_status(_error_text(code, text), UI.RED)
 
 func _valid_username(name: String) -> bool:
 	if name == "":

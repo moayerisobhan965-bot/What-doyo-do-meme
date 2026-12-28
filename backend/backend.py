@@ -44,7 +44,7 @@ class Settings:
     APP_NAME = "What Meme"
     APP_ENV = os.getenv("APP_ENV", "development")
     DEBUG = APP_ENV != "production"
-    VERSION = "9.0.0"
+    VERSION = "10.0.0"
     HOST = "0.0.0.0"
     PORT = int(os.getenv("PORT", "8000"))
     DATABASE_URL = os.getenv(
@@ -1011,7 +1011,7 @@ _POPULAR_MEME_NAMES = [
 # Echte Meme-Vorlagen (JPEG) aus backend/meme_images + manifest.json.
 # Fallback: falls die Assets fehlen, werden weiterhin Karten generiert.
 MEME_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "meme_images")
-_MEME_CACHE_VERSION = "9"
+_MEME_CACHE_VERSION = "10"
 
 def _load_real_memes():
     manifest_path = os.path.join(MEME_ASSET_DIR, "manifest.json")
@@ -1034,6 +1034,7 @@ def _load_real_memes():
             "name": str(item.get("name") or f"Meme {item['id']}"),
             "file": file_name,
             "content_type": str(item.get("content_type") or "image/jpeg"),
+            "categories": [str(c) for c in item.get("categories", []) if c],
         })
     memes.sort(key=lambda m: m["id"])
     return memes
@@ -1053,18 +1054,18 @@ MEMES = _load_real_memes() or _FALLBACK_MEMES
 MEME_BY_ID: Dict[int, dict] = {int(m["id"]): m for m in MEMES}
 
 
+def _public_meme(m: dict) -> dict:
+    return {
+        "id": int(m["id"]),
+        "url": str(m["url"]),
+        "width": int(m.get("width", 640)),
+        "height": int(m.get("height", 640)),
+        "name": str(m.get("name", "")),
+    }
+
 def _public_memes() -> List[dict]:
     """Nur öffentliche Felder (keine internen Dateipfade) für API/Cache."""
-    return [
-        {
-            "id": int(m["id"]),
-            "url": str(m["url"]),
-            "width": int(m.get("width", 640)),
-            "height": int(m.get("height", 640)),
-            "name": str(m.get("name", "")),
-        }
-        for m in MEMES
-    ]
+    return [_public_meme(m) for m in MEMES]
 
 # 5x7 Bitmap-Font für Text auf den Meme-Karten
 _FONT_5X7 = {
@@ -1457,11 +1458,11 @@ async def _seed_images():
         if added or updated:
             await session.commit()
             print(f"🖼️  {added} Bilder hinzugefügt, {updated} Bilder aktualisiert (PostgreSQL)")
-        # Alte Bild-Caches (z. B. synthetische Karten) verwerfen
+        # Alte Bild-/Listen-Caches verwerfen
         try:
             for meme in MEMES:
                 await store.client.delete(f"cache:image:meme:{meme['id']}")
-            await store.delete_cache("public:memes")
+            await store.delete_cache("public:memes", "public:captions", "public:avatars")
         except Exception as e:
             print(f"⚠️  Bilder-Cache konnte nicht geleert werden: {e}")
 
@@ -1479,48 +1480,135 @@ async def _get_image_bytes(key: str) -> Optional[bytes]:
     await store.set_bytes(f"image:{key}", data, ttl=3600)
     return data
 
-CAPTIONS = [
-    "Wenn du am Montag aufwachst...",
-    "Mein WLAN, wenn ich zocke...",
-    "Ich nach 5 Minuten Sport...",
-    "Wenn der Döner nur 5€ kostet...",
-    "Mein Wecker um 6 Uhr morgens...",
-    "Wenn du das letzte Stück Pizza bekommst...",
-    "Ich, wenn ich meinen Code verstehe...",
-    "Wenn der Lehrer sagt 'Packt eure Sachen weg'...",
-    "Mein Akku bei 1%...",
-    "Wenn der Kaffee endlich wirkt...",
-    "Ich versuche, erwachsen zu sein...",
-    "Wenn der Kuchen fertig ist...",
-    "Mein Handy fällt aufs Gesicht...",
-    "Wenn die Gruppe sich auf einen Film einigt...",
-    "Ich habe das Passwort vergessen...",
-    "Wenn du im Meeting etwas sagen musst...",
-    "Der letzte Spieltag der Saison...",
-    "Ich schaue auf mein Bankkonto...",
-    "Wenn Oma dir 20€ zusteckt...",
-    "Mein Bruder, wenn ich sein Essen esse...",
-    "Wenn der Download bei 99% stoppt...",
-    "Ich nach der vierten Tasse Kaffee...",
-    "Wenn du den Bus verpasst...",
-    "Wenn alle lachen, du aber nichts verstanden hast...",
-    "Ich, wenn ich um 22 Uhr ins Bett gehe...",
-    "Wenn der Kiosk noch offen hat...",
-    "Mein Gesicht bei der Matheaufgabe...",
-    "Wenn der Server down ist...",
-    "Ich warte auf mein Essen...",
-    "Wenn die Eltern früh nach Hause kommen...",
-    "Wenn du im Lotto gewinnst...",
-    "Mein Hund, wenn ich nach Hause komme...",
-    "Wenn die Lehrerin mich aufruft...",
-    "Ich trinke meinen ersten Kaffee...",
-    "Wenn es endlich Freitag ist...",
-    "Wenn jemand mein Handy benutzen will...",
-    "Ich schaue TikToks um 3 Uhr nachts...",
-    "Wenn der Streamer meinen Namen liest...",
-    "Mein Kopf am Sonntagabend...",
-    "Wenn das Update 2 Stunden dauert...",
-]
+CAPTION_BANK = {
+    "alltag": [
+        "Wenn der Wecker klingelt und du beschließt, dein Leben zu ändern…",
+        "Ich nach 3 Minuten Sport: „Ab morgen wieder.“",
+        "Mein Akku bei 1 %, aber ich muss noch ein letztes Video schauen…",
+        "Wenn der Döner 4,50 € kostet und du dich wie ein Millionär fühlst…",
+        "Ich um 02:47 Uhr, obwohl mein Wecker um 06:00 klingelt…",
+        "Wenn die Pizza endlich kommt und der erste Bissen dein Leben rettet…",
+        "Mein Magen, wenn ich beim Metzger „nur kurz reinschauen“ wollte…",
+        "Wenn der Kiosk um 23:59 Uhr noch offen hat: Jackpot!",
+        "Ich versuche, um 22 Uhr ins Bett zu gehen (es ist 03:12 Uhr)…",
+        "Wenn der Kaffee endlich wirkt und du dich wie ein Supercomputer fühlst…",
+        "Wenn du den Bus siehst, er aber einfach abfährt wie dein Respekt…",
+        "Ich nach dem dritten Teller Nudeln: „Ich bin voll.“ (Lüge)",
+    ],
+    "arbeit": [
+        "Wenn der Lehrer sagt „Wir schreiben heute einen Test“ und du hast von nichts eine Ahnung…",
+        "Ich im Meeting, wenn jemand fragt, ob ich kurz etwas ergänzen kann…",
+        "Wenn der Code endlich läuft, aber niemand weiß warum…",
+        "Freitag 16:59 Uhr – mein Gehirn ist schon im Wochenende…",
+        "Wenn du im Bewerbungsgespräch gefragt wirst, wo du dich in 5 Jahren siehst…",
+        "Mein Bankkonto am 3. des Monats: „Wir müssen reden.“",
+        "Wenn der Lehrer sagt „Packt eure Sachen weg“ – die schönsten zwei Minuten des Tages…",
+        "Ich, wenn ich im Unterricht aufgerufen werde und die Frage nicht mal gehört habe…",
+        "Wenn das Update „nur noch 2 Minuten“ braucht – seit 47 Minuten…",
+        "Chef: „Kurze Frage“ – ich: (innerlich bereits im Feierabend)",
+        "Wenn du dein Passwort nach 12 Versuchen endlich richtig eingibst…",
+        "Wenn du im Code einen Kommentar schreibst, der dir 3 Wochen später das Leben rettet…",
+    ],
+    "gaming": [
+        "Mein Ping, wenn es im Ranked um alles geht: 999 ms…",
+        "Ich, wenn ich nach 8 Stunden Zocken sage: „Nur noch eine Runde.“",
+        "Wenn der Server genau beim entscheidenden Match abstürzt…",
+        "Wenn der Streamer meinen Namen liest und ich ausflippe wie ein Welpe…",
+        "Mein WLAN, wenn ich gerade ein Video hochladen will…",
+        "Wenn das Spiel ein 120-GB-Update hat und deine Festplatte weint…",
+        "Ich beim Versuch, in einem Meme-Spiel witzig zu sein…",
+        "Wenn der Gegner „easy“ schreibt, nachdem er 0:10 verloren hat…",
+        "Mein Charakter nach 3 Stunden Charaktererstellung: sieht aus wie eine Kartoffel…",
+        "Wenn du in der Gruppenarbeit wieder der Einzige bist, der wirklich arbeitet…",
+        "Wenn der Download bei 99 % stehen bleibt – einfach aus Prinzip…",
+        "Ich, wenn ich eine 1-Sekunden-Werbung überspringen will und sie 30 Sekunden lädt…",
+    ],
+    "reaktion": [
+        "Wenn jemand sagt „Ich habe da mal eine Frage“ und du schon weißt, dass es schlimm wird…",
+        "Ich, wenn ich den Witz meines Chefs verstehe und höflich lächeln muss…",
+        "Wenn ich realisiere, dass ich morgen früh raus muss…",
+        "Ich, wenn der Kellner „Guten Appetit“ sagt und ich „Danke, dir auch“ antworte…",
+        "Wenn mir jemand eine Aufgabe erklärt und ich nur so tue, als würde ich zuhören…",
+        "Mein Gesicht, wenn mein Lieblingsmeme endlich im Spiel auftaucht…",
+        "Wenn ich den Gruppenchat öffne und 247 ungelesene Nachrichten sehe…",
+        "Ich, wenn ich etwas Peinliches gesagt habe und einfach so tue, als wäre nichts…",
+        "Wenn jemand meinen Namen ruft und ich genau weiß, dass ich Ärger bekomme…",
+        "Ich, wenn ich einen Fehler mache und sofort so tue, als wäre alles geplant…",
+        "Wenn der Lehrer sagt „Das ist eine einfache Frage“ und niemand sie beantworten kann…",
+        "Wenn ich aus Versehen die ganze Gruppe verlasse und wieder joinen muss…",
+    ],
+    "beziehungen": [
+        "Wenn dein bester Freund etwas Peinliches über dich erzählt und du innerlich explodierst…",
+        "Ich, wenn mein Crush mir schreibt und ich 20 Minuten über „Hi“ nachdenke…",
+        "Wenn die Gruppe sich auf einen Film einigt und es am Ende doch wieder der gleiche ist…",
+        "Wenn dein Freund sagt „Ich zahle heute“, aber seine Karte nicht funktioniert…",
+        "Ich, wenn meine Mutter fragt, ob ich etwas gegessen habe (natürlich nicht)…",
+        "Wenn dein Kumpel „nur ein Bier“ sagt und ihr um 4 Uhr morgens beim Döner steht…",
+        "Wenn Oma dir 20 € zusteckt und du dich wie der reichste Mensch der Welt fühlst…",
+        "Wenn du eine Nachricht sendest und sofort bereust, sie nicht gelöscht zu haben…",
+        "Wenn jemand deinen Snack nimmt und meint „nur ein Stück“…",
+        "Ich, wenn mein Schwarm mich anlächelt und mein Gehirn einen Bluescreen hat…",
+        "Wenn deine Eltern früh nach Hause kommen und du in 2 Sekunden aufgeräumt hast…",
+        "Wenn dein Freund „Ich bin gleich da“ sagt und du weißt, das ist eine Lebenslüge…",
+    ],
+    "tiere": [
+        "Mein Hund, wenn ich nach Hause komme: (er dreht komplett durch)",
+        "Meine Katze um 4 Uhr morgens, wenn sie beschließt, dass jetzt Party ist…",
+        "Wenn der Hund die Leine nur anschaut und schon 3 Runden im Kopf dreht…",
+        "Ich, wenn ich meinen Hund beim Fressen störe und er mich enttäuscht anschaut…",
+        "Mein Haustier, wenn ich zur Tür reingehe und es so tut, als hätte es mich vermisst…",
+        "Wenn die Katze auf meiner Tastatur sitzt und ich einfach akzeptiere, dass ich fertig bin…",
+        "Mein Hund, wenn ich „Gassi“ sage und er schon an der Tür steht…",
+        "Ich, wenn mir ein Tier hinterherläuft und ich mich fühle wie der Auserwählte…",
+        "Mein Hund, wenn er den Postboten sieht: „Heute ist der Tag!“",
+        "Wenn die Katze mein Glas vom Tisch schubst und mir direkt in die Augen schaut…",
+        "Ich, wenn ich im Zoo einen Pfau sehe und er mich einfach übertrumpft…",
+        "Wenn dein Haustier etwas Verbotenes gemacht hat und dich mit Unschuldsblick anschaut…",
+    ],
+}
+
+CAPTIONS = [text for texts in CAPTION_BANK.values() for text in texts]
+
+# ===== CHAT-FILTER (nur Beleidigungen → ####, Länge bleibt erhalten) =====
+# Frische/coole Sprüche sind erlaubt. Nur klare Beleidigungen werden ersetzt.
+INSULT_WORDS = {
+    # Deutsch
+    "idiot", "idioten", "idiotin", "idiotinnen", "vollidiot", "vollidioten",
+    "dumm", "dumme", "dummer", "dummes", "dummen", "dümmlich", "dümmer", "dümmste", "dümmster",
+    "blöd", "blöde", "blöder", "blödes", "blöden", "blödi", "blödmann",
+    "arsch", "arschloch", "arschlöcher", "ärsche", "arschgeige", "arschkriecher",
+    "wichser", "wichserin", "wichsen", "hurensohn", "hurensöhne", "hure", "huren", "nutte", "nutten",
+    "fotze", "fotzen", "missgeburt", "missgeburten", "spast", "spasti", "spasten", "spastis",
+    "behindert", "behinderte", "behinderten", "bastard", "bastarde", "bitch", "bitches",
+    "fresse", "fressen", "fettsack", "fettsäcke", "hässlich", "hässliche", "hässlicher",
+    "loser", "versager", "versagerin", "schlampe", "schlamen", "abschaum", "dreckskerl",
+    "drecksau", "miststück", "mistsück", "verpiss", "verpissen", "maul", "schnauze",
+    "penner", "pennerin", "trottel", "depp", "deppen", "honk", "honks", "flachpfeife",
+    # Englisch
+    "stupid", "moron", "morons", "idiots", "dumb",
+    "asshole", "assholes", "bastards", "cunt", "cunts", "dickhead",
+    "fuck", "fucks", "fucked", "fucker", "fuckers", "fucking",
+    "motherfucker", "motherfuckers", "shit", "shits", "shitty", "bullshit",
+    "retard", "retards", "retarded", "slut", "sluts", "whore", "whores",
+    "nigger", "niggers", "nigga", "niggas", "faggot", "faggots", "fag", "fags",
+    "loser", "losers", "scumbag", "ugly",
+}
+_WORD_RE = re.compile(r"[0-9A-Za-zÄÖÜäöüß]+", re.UNICODE)
+
+def filter_insults(text: str) -> str:
+    """Ersetzt nur Beleidigungen durch '#' in gleicher Zeichenlänge.
+
+    Wortgrenzen bleiben erhalten (Satzzeichen, Emojis, Leerzeichen). Die
+    Groß-/Kleinschreibung wird ignoriert; normale/freche Sprache bleibt intact.
+    """
+    if not text:
+        return ""
+    def _repl(match: re.Match) -> str:
+        word = match.group(0)
+        if word.lower() in INSULT_WORDS:
+            return "#" * len(word)
+        return word
+    return _WORD_RE.sub(_repl, text)
 
 # ===== SPIEL-LOGIK =====
 class GameState:
@@ -1533,6 +1621,7 @@ class GameState:
 # Per-Raum Locks gegen Lost-Update-Races (mehrere Spieler mutieren parallel)
 _locks: Dict[str, asyncio.Lock] = {}
 _locks_guard = asyncio.Lock()
+_random_match_lock = asyncio.Lock()
 
 async def _room_lock(room_code: str) -> asyncio.Lock:
     async with _locks_guard:
@@ -1616,6 +1705,74 @@ class GameLogic:
             room["scores"][player_id] = 0
             await store.set_room_state(room_code, room)
             return room
+
+    async def join_random_match(self, player_id: str, player_name: str,
+                                max_players: int, rounds_limit: int,
+                                is_guest: bool = False,
+                                avatar_url: Optional[str] = None) -> dict:
+        """Gruppiert wartende Random-Match-Spieler mit exakt gleichen Einstellungen.
+
+        Es werden nur Lobby-Räume mit identischem max_players UND rounds_limit
+        verwendet. Sobald der Raum voll ist, startet das Spiel automatisch.
+        """
+        async with _random_match_lock:
+            keys = sorted(await store.client.keys("room:*"))
+            candidates = []
+            for key in keys:
+                if not key.startswith("room:"):
+                    continue
+                code = key.split(":", 1)[1]
+                room = await store.get_room_state(code)
+                if not room or not room.get("is_random"):
+                    continue
+                if room.get("state", GameState.LOBBY) != GameState.LOBBY:
+                    continue
+                if int(room.get("max_players", 0)) != int(max_players):
+                    continue
+                if int(room.get("rounds_limit", 0) or 0) != int(rounds_limit):
+                    continue
+                players = room.get("players", [])
+                if any(str(p.get("id", "")) == str(player_id) for p in players):
+                    return {"code": code, "joined": False, "room": room, "requeued": True}
+                if len(players) >= int(max_players):
+                    continue
+                candidates.append((code, len(players)))
+
+            # Vollste passende Warteschlange zuerst → Matches starten schneller.
+            candidates.sort(key=lambda item: (-item[1], item[0]))
+            for code, _count in candidates:
+                room = await self.join_room(
+                    code, str(player_id), player_name,
+                    is_guest=is_guest, avatar_url=avatar_url,
+                )
+                if not room:
+                    continue
+                await manager.send_to_room(code, {"event": "room_update", "room": room})
+                if len(room["players"]) >= int(room.get("max_players", max_players)):
+                    host_id = room.get("host_id") or room["players"][0]["id"]
+                    started = await self.start_game(code, host_id)
+                    await manager.send_to_room(code, {"event": "game_started", "room": started})
+                    await self.start_round(code)
+                    room = await store.get_room_state(code) or started
+                return {"code": code, "joined": True, "room": room}
+
+            # Keine passende Warteschlange → neuen Random-Raum eröffnen.
+            room_code = str(random.randint(1000, 9999))
+            tried = 0
+            while await store.get_room_state(room_code) and tried < 100:
+                room_code = str(random.randint(1000, 9999))
+                tried += 1
+            room = await self.create_room(
+                room_code=room_code,
+                host_id=str(player_id),
+                host_name=player_name,
+                max_players=max_players,
+                avatar_url=avatar_url,
+                rounds_limit=rounds_limit,
+                is_guest=is_guest,
+                random_match=True,
+            )
+            return {"code": room_code, "joined": False, "room": room}
 
     @staticmethod
     def _valid_voters(room: dict) -> List[str]:
@@ -1771,6 +1928,8 @@ class GameLogic:
                 raise PermissionError("Nur der Host kann das Spiel starten")
             if len(room["players"]) < settings.MIN_PLAYERS_TO_START:
                 raise ValueError(f"Mindestens {settings.MIN_PLAYERS_TO_START} Spieler erforderlich")
+            if room.get("is_random") and len(room["players"]) < int(room.get("max_players", 4)):
+                raise ValueError("Random Match startet automatisch, sobald alle Plätze belegt sind")
             if room["state"] != GameState.LOBBY:
                 raise ValueError("Spiel läuft bereits")
 
@@ -1812,12 +1971,21 @@ class GameLogic:
             await store.set_room_state(room_code, room)
             return
 
-        caption = random.choice(CAPTIONS)
-        memes = random.sample(MEMES, min(6, len(MEMES)))
+        # Kuratierte Runde: Caption und alle 6 Memes kommen aus derselben Kategorie,
+        # damit die angebotenen Memes wirklich zur Situation passen.
+        available_categories = [
+            cat for cat, texts in CAPTION_BANK.items()
+            if texts and sum(1 for m in MEMES if cat in m.get("categories", [])) >= 6
+        ]
+        category = random.choice(available_categories or ["alltag"])
+        caption = random.choice(CAPTION_BANK.get(category) or CAPTIONS)
+        pool = [m for m in MEMES if category in m.get("categories", [])] or MEMES
+        memes = [_public_meme(m) for m in random.sample(pool, min(6, len(pool)))]
 
         room["current_round"] = int(room.get("current_round", 0)) + 1
         room["win_score"] = settings.WIN_SCORE
         room["drawn_caption"] = caption
+        room["drawn_category"] = category
         room["round_memes"] = memes
         room["submissions"] = {}
         room["votes"] = {}
@@ -1832,6 +2000,7 @@ class GameLogic:
             "event": "round_started",
             "round": room["current_round"],
             "caption": caption,
+            "category": category,
             "memes": memes,
             "room": room,
         })
@@ -2343,6 +2512,36 @@ class PasswordResetSchema(BaseModel):
 class ProfileUpdate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     avatar_url: Optional[str] = Field(default=None, max_length=500)
+
+class AvatarUpload(BaseModel):
+    image_base64: str = Field(..., min_length=1, max_length=3_000_000)
+
+AVATAR_UPLOAD_MAX_BYTES = 2_000_000
+
+def _decode_avatar_upload(raw: str):
+    """Validiert ein Base64-Bild (optional als Data-URL) und liefert (bytes, content_type)."""
+    text = (raw or "").strip()
+    if text.startswith("data:"):
+        if "," not in text:
+            raise ValueError("Ungültige Bilddaten")
+        header, text = text.split(",", 1)
+        if ";base64" not in header.lower():
+            raise ValueError("Ungültige Bilddaten")
+    try:
+        data = base64.b64decode(text, validate=True)
+    except Exception:
+        raise ValueError("Ungültige Bilddaten")
+    if not data:
+        raise ValueError("Bild ist leer")
+    if len(data) > AVATAR_UPLOAD_MAX_BYTES:
+        raise ValueError("Bild ist zu groß (max. 2 MB)")
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return data, "image/webp"
+    raise ValueError("Nur JPEG, PNG oder WEBP erlaubt")
 
     @field_validator("username")
     @classmethod
@@ -3243,7 +3442,15 @@ async def update_profile(data: ProfileUpdate, current_user: User = Depends(get_c
         raise HTTPException(status_code=409, detail="Username bereits vergeben")
     avatar_url = data.avatar_url or f"/avatars/{AVATAR_DEFAULT}.png"
     m = re.match(r"^/avatars/([a-zA-Z0-9_]+)\.png$", avatar_url)
-    if not m or m.group(1) not in _AVATAR_IDS:
+    custom_re = re.compile(rf"^/avatars/user_{current_user.id}\.png(?:\?v=[a-f0-9]{{6,64}})?$")
+    builtin_ok = bool(m and m.group(1) in _AVATAR_IDS)
+    custom_ok = bool(custom_re.match(avatar_url))
+    if custom_ok:
+        asset_res = await db.execute(select(ImageAsset.id).where(
+            ImageAsset.key == f"avatar_upload:{current_user.id}"
+        ).limit(1))
+        custom_ok = asset_res.scalar_one_or_none() is not None
+    if not builtin_ok and not custom_ok:
         raise HTTPException(status_code=400, detail="Ungültiges Profilbild")
     current_user.username = username
     current_user.avatar_url = avatar_url
@@ -3254,6 +3461,44 @@ async def update_profile(data: ProfileUpdate, current_user: User = Depends(get_c
     await store.set_json(f"user:{current_user.id}", fresh, ttl=300)
     await store.delete_cache(f"friends:{current_user.id}", f"stats:{current_user.id}", "leaderboard")
     print(f"✅ Profil gespeichert: {current_user.email} -> {username} ({avatar_url})")
+    return fresh
+
+@app.post("/api/users/me/avatar")
+async def upload_avatar(data: AvatarUpload, current_user: User = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)):
+    """Eigenes Profilbild hochladen (Base64-Bild, clientseitig auf 512x512 JPEG zugeschnitten)."""
+    try:
+        raw, content_type = _decode_avatar_upload(data.image_base64)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    digest = hashlib.sha256(raw).hexdigest()
+    key = f"avatar_upload:{current_user.id}"
+    res = await db.execute(select(ImageAsset).where(ImageAsset.key == key))
+    asset = res.scalar_one_or_none()
+    if asset is None:
+        asset = ImageAsset(
+            key=key, kind="avatar_upload", name=current_user.username,
+            content_type=content_type, data=raw, sha256=digest,
+        )
+        db.add(asset)
+    else:
+        asset.name = current_user.username
+        asset.content_type = content_type
+        asset.data = raw
+        asset.sha256 = digest
+    current_user.avatar_url = f"/avatars/user_{current_user.id}.png?v={digest[:12]}"
+    await db.commit()
+    await db.refresh(current_user)
+    fresh = user_dict(current_user)
+    try:
+        await store.set_json(f"user:{current_user.id}", fresh, ttl=300)
+        await store.delete_cache(f"image:{key}", "leaderboard", f"friends:{current_user.id}")
+        for ck in await store.client.keys("cache:friends:*"):
+            await store.client.delete(ck)
+        for ck in await store.client.keys("cache:user:*"):
+            await store.client.delete(ck)
+    except Exception:
+        pass
     return fresh
 
 @app.get("/api/avatars")
@@ -3276,6 +3521,21 @@ async def avatar_image(filename: str):
     if not filename.endswith(".png"):
         raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
     avatar_id = filename[:-4]
+    if avatar_id.startswith("user_"):
+        uid = avatar_id[5:]
+        if not uid.isdigit():
+            raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
+        data = await _get_image_bytes(f"avatar_upload:{int(uid)}")
+        if data is None:
+            raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
+        if data.startswith(b"\xff\xd8\xff"):
+            media_type = "image/jpeg"
+        elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            media_type = "image/webp"
+        else:
+            media_type = "image/png"
+        return Response(content=data, media_type=media_type,
+                        headers={"Cache-Control": "public, max-age=86400, immutable"})
     if avatar_id not in _AVATAR_IDS:
         raise HTTPException(status_code=404, detail="Avatar nicht gefunden")
     data = await _get_image_bytes(f"avatar:{avatar_id}")
@@ -3421,7 +3681,7 @@ async def send_friend_chat(data: FriendChatSend, current_user: User = Depends(ge
                            db: AsyncSession = Depends(get_db)):
     _ensure_registered(current_user)
     ids, key = await _validate_friend_ids(db, current_user, data.friend_ids)
-    msg_text = data.text.strip()
+    msg_text = filter_insults(data.text.strip())
     if not msg_text:
         raise HTTPException(status_code=400, detail="Nachricht ist leer")
     msg = ChatMessage(conversation_key=key, sender_id=current_user.id, text=msg_text)
@@ -3507,36 +3767,15 @@ async def create_room(room_data: RoomCreate, current_user: User = Depends(get_cu
 
 @app.post("/api/rooms/random")
 async def random_match(data: RandomMatchRequest, current_user: User = Depends(get_current_user)):
-    """Sucht einen offenen Random-Match-Raum oder erstellt einen neuen."""
-    keys = await store.client.keys("room:*")
-    for key in keys:
-        if not key.startswith("room:"):
-            continue
-        code = key.split(":", 1)[1]
-        room = await store.get_room_state(code)
-        if not room or not room.get("is_random"):
-            continue
-        if room.get("state", "lobby") != GameState.LOBBY:
-            continue
-        if len(room.get("players", [])) >= int(room.get("max_players", 4)):
-            continue
-        already = any(str(p.get("id", "")) == str(current_user.id) for p in room.get("players", []))
-        return {"code": code, "joined": not already, "room": room}
-
-    room_code = str(random.randint(1000, 9999))
-    while await store.get_room_state(room_code):
-        room_code = str(random.randint(1000, 9999))
-    room = await game_logic.create_room(
-        room_code=room_code,
-        host_id=str(current_user.id),
-        host_name=current_user.username,
+    """Gruppiert Spieler mit identischen Random-Match-Einstellungen."""
+    return await game_logic.join_random_match(
+        player_id=str(current_user.id),
+        player_name=current_user.username,
         max_players=data.max_players,
-        avatar_url=current_user.avatar_url,
         rounds_limit=data.rounds_limit,
         is_guest=current_user.email.endswith("@guest.local"),
-        random_match=True,
+        avatar_url=current_user.avatar_url,
     )
-    return {"code": room_code, "joined": False, "room": room}
 
 @app.post("/api/rooms/{code}/invite")
 async def invite_friend_to_room(code: str, data: RoomInviteCreate,
@@ -3717,6 +3956,22 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
                         })
                     else:
                         await manager.send_to_room(room_code, {"event": "room_joined", "room": room})
+                        # Random-Match-Lobby über WS (z. B. per Einladung) gefüllt?
+                        # Dann genauso automatisch starten wie bei REST-Beitritt.
+                        if (
+                            room.get("is_random")
+                            and room.get("state", GameState.LOBBY) == GameState.LOBBY
+                            and len(room.get("players", [])) >= int(room.get("max_players", 0) or 0)
+                        ):
+                            try:
+                                host_id = room.get("host_id") or room["players"][0]["id"]
+                                started = await game_logic.start_game(room_code, host_id)
+                                await manager.send_to_room(room_code, {
+                                    "event": "game_started", "room": started
+                                })
+                                await game_logic.start_round(room_code)
+                            except (ValueError, PermissionError):
+                                pass
                         await _log_room(room_code, "join_room")
 
                 elif event == "leave_room":
@@ -3751,7 +4006,7 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
                     await game_logic.skip_result(room_code, player_id)
 
                 elif event == "chat":
-                    chat_text = str(data.get("message", "")).strip()[:500]
+                    chat_text = filter_insults(str(data.get("message", "")).strip()[:500])
                     if chat_text:
                         chat_msg = await game_logic.add_chat_message(room_code, player_id, player_name, chat_text)
                         await manager.send_to_room(room_code, {"event": "chat", **chat_msg})
@@ -3805,8 +4060,8 @@ async def index():
     </head>
     <body>
         <h1>🎮 What Meme</h1>
-        <p>Backend läuft erfolgreich! (Version 9.0.0)</p>
-        <p><a href="/app/">🎮 Web-Client v9 öffnen</a></p>
+        <p>Backend läuft erfolgreich! (Version 10.0.0)</p>
+        <p><a href="/app/">🎮 Web-Client v10 öffnen</a></p>
         <p><a href="/docs">Dokumentation</a> | <a href="/health">Health Check</a></p>
     </body>
     </html>

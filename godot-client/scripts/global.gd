@@ -5,6 +5,8 @@ signal ws_message(msg: Dictionary)
 signal ws_open
 signal ws_closed
 signal ws_error(message: String)
+signal avatar_picked(data_url: String)
+signal avatar_pick_error(message: String)
 
 # ═══════════════════════════════════════════════════════════════
 # SERVER-KONFIGURATION
@@ -13,9 +15,14 @@ signal ws_error(message: String)
 # Kann auch per Umgebungsvariable WM_API_BASE überschrieben werden.
 # ═══════════════════════════════════════════════════════════════
 const DEFAULT_API_BASE := "https://whatmeme.duckdns.org"
-const VERSION := "9.0.0"
+const VERSION := "10.0.0"
 const SESSION_PATH := "user://session.json"
 const WEB_SESSION_KEY := "whatmeme_session"
+const PREFS_PATH := "user://prefs.json"
+const WEB_PREFS_KEY := "whatmeme_prefs"
+const AVATAR_PICK_SIZE := 512
+const AVATAR_PICK_TIMEOUT_MS := 120000
+const SOUND_KEYS := ["vine_boom", "bruh", "among_us", "emotional_damage", "taco_bell", "what_da_dog_doin"]
 const IMG_POOL_SIZE := 3
 const IMG_TIMEOUT := 12.0
 const HTTP_TIMEOUT := 15.0
@@ -63,6 +70,16 @@ var _texture_order: Array[String] = []
 var texture_cache: Dictionary = {}    # url -> ImageTexture (LRU, begrenzt)
 var texture_failed: Dictionary = {}   # url -> true (nur bei 404)
 
+# Sound-Effekte (echte virale MP3s, selten & abschaltbar)
+var sound_enabled := true
+var _sound_cache: Dictionary = {}      # key -> AudioStreamMP3
+var _sound_players: Array[AudioStreamPlayer] = []
+var _next_sound_player := 0
+
+# Profilbild-Auswahl (Web: verstecktes <input type=file>, Nativ: FileDialog)
+var _avatar_pick_active := false
+var _avatar_pick_started := 0
+
 func _ready() -> void:
 	# Auf 60 FPS begrenzen → weniger GPU/CPU-Last und Akku auf Handys (auch 4 GB RAM)
 	Engine.max_fps = 60
@@ -75,6 +92,9 @@ func _ready() -> void:
 	API_BASE = env if env != "" else DEFAULT_API_BASE
 	WS_BASE = API_BASE.replace("https://", "wss://").replace("http://", "ws://")
 	load_session()
+	_load_prefs()
+	if OS.has_feature("web"):
+		_setup_web_enter_bridge()
 
 	_http = HTTPRequest.new()
 	_http.timeout = HTTP_TIMEOUT
@@ -190,6 +210,263 @@ func clear_session() -> void:
 		_web_storage_remove(WEB_SESSION_KEY)
 	if FileAccess.file_exists(SESSION_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SESSION_PATH))
+
+# ─────────────────── Einstellungen (Sound an/aus) ───────────────────
+func _load_prefs() -> void:
+	var text := ""
+	if OS.has_feature("web"):
+		text = _web_storage_get(WEB_PREFS_KEY)
+	elif FileAccess.file_exists(PREFS_PATH):
+		var f := FileAccess.open(PREFS_PATH, FileAccess.READ)
+		if f != null:
+			text = f.get_as_text()
+	if text.strip_edges() == "":
+		return
+	var data = JSON.parse_string(text)
+	if data is Dictionary:
+		sound_enabled = bool(data.get("sound_enabled", true))
+
+func _save_prefs() -> void:
+	var text := JSON.stringify({"sound_enabled": sound_enabled})
+	if OS.has_feature("web"):
+		_web_storage_set(WEB_PREFS_KEY, text)
+		return
+	var f := FileAccess.open(PREFS_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(text)
+		f.flush()
+
+func set_sound_enabled(enabled: bool) -> void:
+	sound_enabled = enabled
+	_save_prefs()
+
+func toggle_sound() -> bool:
+	set_sound_enabled(not sound_enabled)
+	return sound_enabled
+
+# ─────────────────── Sound-Effekte ───────────────────
+func _get_sound_stream(key: String) -> AudioStreamMP3:
+	if _sound_cache.has(key):
+		return _sound_cache[key]
+	var path := "res://assets/sounds/%s.mp3" % key
+	var stream: AudioStreamMP3 = null
+	# In Export-Builds (Web/Android) liegen MP3s importiert in der PCK/AAB.
+	if ResourceLoader.exists(path):
+		var res = ResourceLoader.load(path)
+		if res is AudioStreamMP3:
+			stream = res as AudioStreamMP3
+	# Fallback für lokale Rohdateien (z. B. direkt aus dem Projektordner).
+	if stream == null:
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.is_empty():
+			return null
+		stream = AudioStreamMP3.new()
+		stream.data = bytes
+	_sound_cache[key] = stream
+	return stream
+
+func _get_sound_player() -> AudioStreamPlayer:
+	if _sound_players.is_empty():
+		for i in 3:
+			var p := AudioStreamPlayer.new()
+			add_child(p)
+			_sound_players.append(p)
+	var p := _sound_players[_next_sound_player % _sound_players.size()]
+	_next_sound_player += 1
+	return p
+
+func play_sound(key: String, volume_db: float = 0.0) -> bool:
+	if not sound_enabled:
+		return false
+	var stream := _get_sound_stream(key)
+	if stream == null:
+		return false
+	var player := _get_sound_player()
+	player.stream = stream
+	player.volume_db = volume_db
+	player.play()
+	return true
+
+func play_random_sound(chance: float = 0.4, keys: Array = []) -> String:
+	if not sound_enabled or randf() > clampf(chance, 0.0, 1.0):
+		return ""
+	var pool: Array = keys if not keys.is_empty() else SOUND_KEYS
+	var key := str(pool[randi() % pool.size()])
+	if play_sound(key, -4.0):
+		return key
+	return ""
+
+# ─────────────────── Web: Enter aus dem Handy-Keyboard weiterleiten ───────────────────
+# Godot 4.3 Web nutzt auf Touch-Geräten ein verstecktes Eingabefeld (VK) und
+# leitet nur "input"-Events an die Engine. Enter löst dort kein "input" aus.
+# Dieser Brücken-Listener schickt Enter als Tastatur-Event an den Canvas.
+func _setup_web_enter_bridge() -> void:
+	var js := """
+(function() {
+  if (window.__wmEnterBridgeInstalled) return;
+  window.__wmEnterBridgeInstalled = true;
+  function isVkField(t) {
+    return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') && t.id !== 'wm-avatar-input';
+  }
+  ['keydown', 'keyup'].forEach(function(type) {
+    document.addEventListener(type, function(e) {
+      if (!isVkField(e.target)) return;
+      if (e.key !== 'Enter' && e.keyCode !== 13) return;
+      var c = document.getElementById('canvas');
+      if (!c) return;
+      var ev = new KeyboardEvent(type, {
+        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+        bubbles: true, cancelable: true, repeat: e.repeat,
+        shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey
+      });
+      c.dispatchEvent(ev);
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+  });
+})();
+"""
+	JavaScriptBridge.eval(js, true)
+
+# ─────────────────── Eigenes Profilbild auswählen ───────────────────
+func pick_avatar_image() -> void:
+	if OS.has_feature("web"):
+		_pick_avatar_web()
+	else:
+		_pick_avatar_native()
+
+func _pick_avatar_web() -> void:
+	_avatar_pick_active = true
+	_avatar_pick_started = Time.get_ticks_msec()
+	var js := """
+(function() {
+  window.__wmAvatarPick = null;
+  var inp = document.getElementById('wm-avatar-input');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.id = 'wm-avatar-input';
+    inp.type = 'file';
+    inp.accept = 'image/png,image/jpeg,image/webp';
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', function() {
+      var f = inp.files && inp.files[0];
+      if (!f) { inp.value = ''; return; }
+      if (!/^image\\//.test(f.type)) {
+        window.__wmAvatarPick = {error: 'Bitte eine Bilddatei auswählen.'};
+        inp.value = '';
+        return;
+      }
+      var reader = new FileReader();
+      reader.onerror = function() {
+        window.__wmAvatarPick = {error: 'Bild konnte nicht gelesen werden.'};
+        inp.value = '';
+      };
+      reader.onload = function() {
+        var img = new Image();
+        img.onload = function() {
+          try {
+            var s = 512;
+            var c = document.createElement('canvas');
+            c.width = s; c.height = s;
+            var ctx = c.getContext('2d');
+            var side = Math.min(img.width, img.height);
+            var sx = (img.width - side) / 2;
+            var sy = (img.height - side) / 2;
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, s, s);
+            window.__wmAvatarPick = {data: c.toDataURL('image/jpeg', 0.86)};
+          } catch (e) {
+            window.__wmAvatarPick = {error: 'Bild konnte nicht verarbeitet werden.'};
+          }
+          inp.value = '';
+        };
+        img.onerror = function() {
+          window.__wmAvatarPick = {error: 'Ungültiges Bild.'};
+          inp.value = '';
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(f);
+    });
+  }
+  inp.value = '';
+  inp.click();
+})();
+"""
+	JavaScriptBridge.eval(js, true)
+
+func _poll_avatar_pick() -> void:
+	if not _avatar_pick_active:
+		return
+	if Time.get_ticks_msec() - _avatar_pick_started > AVATAR_PICK_TIMEOUT_MS:
+		_avatar_pick_active = false
+		return
+	if not OS.has_feature("web"):
+		return
+	var raw = JavaScriptBridge.eval(
+		"window.__wmAvatarPick ? JSON.stringify(window.__wmAvatarPick) : ''", true)
+	if raw == null:
+		return
+	var text := str(raw)
+	if text == "":
+		return
+	JavaScriptBridge.eval("window.__wmAvatarPick = null;", true)
+	var data = JSON.parse_string(text)
+	if not (data is Dictionary):
+		return
+	_avatar_pick_active = false
+	if data.has("error"):
+		avatar_pick_error.emit(str(data["error"]))
+	elif data.has("data"):
+		avatar_picked.emit(str(data["data"]))
+
+func _pick_avatar_native() -> void:
+	var dlg := FileDialog.new()
+	dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dlg.access = FileDialog.ACCESS_FILESYSTEM
+	dlg.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Bilder"])
+	dlg.title = "Profilbild auswählen"
+	dlg.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_PICTURES)
+	if dlg.get("use_native_dialog") != null:
+		dlg.set("use_native_dialog", true)
+	add_child(dlg)
+	dlg.file_selected.connect(_on_native_avatar_selected.bind(dlg))
+	dlg.canceled.connect(_on_native_avatar_canceled.bind(dlg))
+	dlg.popup_centered_ratio(0.9)
+
+func _on_native_avatar_canceled(dlg: FileDialog) -> void:
+	if dlg != null and is_instance_valid(dlg):
+		dlg.queue_free()
+
+func _on_native_avatar_selected(path: String, dlg: FileDialog) -> void:
+	if dlg != null and is_instance_valid(dlg):
+		dlg.queue_free()
+	var img := Image.new()
+	var err := img.load(path)
+	if err != OK or img.is_empty():
+		avatar_pick_error.emit("Bild konnte nicht geladen werden.")
+		return
+	if img.is_compressed():
+		img.decompress()
+	var w := img.get_width()
+	var h := img.get_height()
+	if w <= 0 or h <= 0:
+		avatar_pick_error.emit("Ungültiges Bild.")
+		return
+	var side := mini(w, h)
+	var rect := Rect2i((w - side) / 2, (h - side) / 2, side, side)
+	var square := img.get_region(rect)
+	if square.get_width() != AVATAR_PICK_SIZE or square.get_height() != AVATAR_PICK_SIZE:
+		square.resize(AVATAR_PICK_SIZE, AVATAR_PICK_SIZE, Image.INTERPOLATE_LANCZOS)
+	var jpg := square.save_jpg_to_buffer(0.86)
+	if jpg.is_empty():
+		avatar_pick_error.emit("Bild konnte nicht verarbeitet werden.")
+		return
+	avatar_picked.emit("data:image/jpeg;base64," + Marshalls.raw_to_base64(jpg))
+
+func upload_avatar(data_url: String, cb: Callable) -> void:
+	http(HTTPClient.METHOD_POST, "/api/users/me/avatar",
+		{"image_base64": data_url}, cb)
 
 func _clear_auth_state() -> void:
 	close_ws()
@@ -501,6 +778,7 @@ func close_ws() -> void:
 	_ws_connecting = false
 
 func _process(_delta: float) -> void:
+	_poll_avatar_pick()
 	if _ws == null:
 		return
 	_ws.poll()

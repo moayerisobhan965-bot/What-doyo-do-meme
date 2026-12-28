@@ -3,6 +3,7 @@ extends Control
 
 var _code_label: Label
 var _setting_label: Label
+var _hint_label: Label
 var _players_box: VBoxContainer
 var _status: Label
 var _start_button: Button
@@ -24,6 +25,13 @@ func _ready() -> void:
 	if Global.room.is_empty() and not Global.room_code.is_empty():
 		_set_status("Verbinde mit Raum %s..." % Global.room_code)
 	else:
+		var room_state := str(Global.room.get("state", "lobby"))
+		if room_state == "game_over":
+			get_tree().change_scene_to_file("res://scenes/game_over.tscn")
+			return
+		if room_state == "playing" or room_state == "voting" or room_state == "result":
+			get_tree().change_scene_to_file("res://scenes/game.tscn")
+			return
 		_render_room()
 
 	if not Global.is_ws_open():
@@ -56,8 +64,9 @@ func _build_ui() -> void:
 	_code_label = UI.label("Raum: ----", 40, UI.GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 	outer.add_child(_code_label)
 
-	var hint := UI.label("Teile den Code mit deinen Freunden!", 22, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
-	outer.add_child(hint)
+	_hint_label = UI.label("Teile den Code mit deinen Freunden!", 22, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	outer.add_child(_hint_label)
 
 	_setting_label = UI.label("", 22, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	outer.add_child(_setting_label)
@@ -158,8 +167,14 @@ func _render_room() -> void:
 	# Spiel-Einstellungen anzeigen
 	var rounds_limit := int(Global.room.get("rounds_limit", 0))
 	var max_players := int(Global.room.get("max_players", 10))
+	var is_random := bool(Global.room.get("is_random", false))
 	var rounds_text := "Unbegrenzt" if rounds_limit == 0 else str(rounds_limit)
-	_setting_label.text = "👥 bis zu %d Spieler  |  🔄 %s Runden" % [max_players, rounds_text]
+	if is_random:
+		_setting_label.text = "🎲 Random Match  |  👥 %d Spieler  |  🔄 %s Runden" % [max_players, rounds_text]
+		_hint_label.text = "Spieler mit exakt diesen Einstellungen werden automatisch zusammengebracht."
+	else:
+		_setting_label.text = "👥 bis zu %d Spieler  |  🔄 %s Runden" % [max_players, rounds_text]
+		_hint_label.text = "Teile den Code mit deinen Freunden!"
 
 	# Spielerliste neu aufbauen
 	for child in _players_box.get_children():
@@ -170,9 +185,17 @@ func _render_room() -> void:
 	var host_id := str(Global.room.get("host_id", ""))
 	var is_host := host_id == Global.player_id
 
-	_start_button.visible = is_host
+	_start_button.visible = is_host and not is_random
 	_start_button.disabled = players.size() < 2
-	if is_host:
+	if is_random:
+		var missing := maxi(0, max_players - players.size())
+		if missing > 0:
+			_set_status("🎲 Warteschlange: %d/%d Spieler – es fehlen noch %d (startet automatisch)." % [
+				players.size(), max_players, missing
+			], UI.GOLD)
+		else:
+			_set_status("🎲 Random Match ist voll – das Spiel startet automatisch...", UI.GREEN)
+	elif is_host:
 		_start_button.disabled = players.size() < 2
 		if players.size() < 2:
 			_set_status("Warte auf Spieler... (mind. 2 nötig)")

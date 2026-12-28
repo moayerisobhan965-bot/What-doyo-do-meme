@@ -29,6 +29,9 @@ var _chat_log: VBoxContainer
 var _chat_scroll: ScrollContainer
 var _chat_input: LineEdit
 var _chat_unread := 0
+var _chat_rendered_count := 0
+var _chat_empty_label: Label
+var _sounded_result_round := -1
 
 func _ready() -> void:
 	_build_ui()
@@ -122,6 +125,8 @@ func _build_ui() -> void:
 
 	# Body-Bereich
 	var body_area := MarginContainer.new()
+	# Container fängt sonst Klicks über der oberen Leiste ab (Chat-Button!).
+	body_area.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	body_area.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	body_area.add_theme_constant_override("margin_top", 258)
 	body_area.add_theme_constant_override("margin_bottom", 84)
@@ -156,7 +161,7 @@ func _build_ui() -> void:
 	_chat_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_chat_panel.offset_left = 8
 	_chat_panel.offset_right = -8
-	_chat_panel.offset_top = -370
+	_chat_panel.offset_top = -410
 	_chat_panel.offset_bottom = -78
 	_chat_panel.visible = false
 	_chat_panel.z_index = 10
@@ -166,20 +171,27 @@ func _build_ui() -> void:
 	_chat_panel.add_child(chat_box)
 	var chat_title := UI.label("💬 Match-Chat", 20, UI.GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 	chat_box.add_child(chat_title)
+	var chat_hint := UI.label("Frische Sprüche ok · Beleidigungen werden automatisch zu ####", 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	chat_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chat_box.add_child(chat_hint)
 	_chat_scroll = ScrollContainer.new()
 	_chat_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_chat_scroll.custom_minimum_size = Vector2(0, 190)
+	_chat_scroll.custom_minimum_size = Vector2(0, 170)
 	chat_box.add_child(_chat_scroll)
 	_chat_log = VBoxContainer.new()
 	_chat_log.add_theme_constant_override("separation", 4)
 	_chat_log.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_scroll.add_child(_chat_log)
+	_chat_empty_label = UI.label("Noch keine Nachrichten.", 18, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	_chat_log.add_child(_chat_empty_label)
 	var chat_row := HBoxContainer.new()
 	chat_row.add_theme_constant_override("separation", 6)
 	chat_box.add_child(chat_row)
 	_chat_input = UI.line_edit("Nachricht...", false, 20)
 	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_input.max_length = 500
+	_chat_input.text_submitted.connect(_on_chat_text_submitted)
+	_chat_input.gui_input.connect(_on_chat_input_gui_input)
 	chat_row.add_child(_chat_input)
 	var chat_send := UI.button("Senden", 19)
 	chat_send.custom_minimum_size = Vector2(110, 56)
@@ -213,10 +225,13 @@ func _on_ws_message(msg: Dictionary) -> void:
 		if Global.room.is_empty():
 			Global.room = {}
 		var arr: Array = Global.room.get("messages", [])
+		if not (arr is Array):
+			arr = []
 		arr.append(msg)
 		Global.room["messages"] = arr
+		_sync_chat_log()
 		if _chat_panel.visible:
-			_append_chat_message(msg)
+			call_deferred("_scroll_chat_bottom")
 		else:
 			_chat_unread += 1
 			_update_chat_button()
@@ -270,6 +285,10 @@ func _render() -> void:
 		_selected_meme_id = -1
 		_submit_pending = false
 		_voted_target = ""
+	if state == "result" and round != _sounded_result_round:
+		_sounded_result_round = round
+		Global.play_random_sound(0.45)
+	_sync_chat_log()
 
 	var submissions: Dictionary = room.get("submissions", {}) if room.get("submissions") is Dictionary else {}
 	var votes: Dictionary = room.get("votes", {}) if room.get("votes") is Dictionary else {}
@@ -814,11 +833,14 @@ func _show_result(room: Dictionary) -> void:
 
 # ───────────────────────── MATCH-CHAT ─────────────────────────
 func _on_chat_toggle() -> void:
+	# Öffnen/Schließen ist absichtlich O(1): Der Chat-Log wird inkrementell
+	# gepflegt, damit der Button auch bei vielen Nachrichten sofort reagiert.
 	_chat_panel.visible = not _chat_panel.visible
 	if _chat_panel.visible:
 		_chat_unread = 0
 		_update_chat_button()
-		_rebuild_chat_log()
+		if _chat_rendered_count < _current_chat_message_count():
+			_sync_chat_log()
 		call_deferred("_scroll_chat_bottom")
 
 func _update_chat_button() -> void:
@@ -826,19 +848,35 @@ func _update_chat_button() -> void:
 		return
 	_chat_button.text = "💬 Chat" if _chat_unread <= 0 else "💬 (%d)" % _chat_unread
 
-func _rebuild_chat_log() -> void:
+func _current_chat_message_count() -> int:
+	var msgs = Global.room.get("messages", [])
+	if msgs is Array:
+		return msgs.size()
+	return 0
+
+func _sync_chat_log() -> void:
 	if _chat_log == null:
 		return
-	for c in _chat_log.get_children():
-		_chat_log.remove_child(c)
-		c.queue_free()
-	var msgs: Array = Global.room.get("messages", [])
-	if msgs.is_empty():
-		_chat_log.add_child(UI.label("Noch keine Nachrichten.", 18, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER))
-		return
-	for m in msgs:
-		if m is Dictionary:
-			_append_chat_message(m)
+	var raw = Global.room.get("messages", [])
+	var msgs: Array = raw if raw is Array else []
+	if msgs.size() < _chat_rendered_count:
+		# Nur bei seltener Array-Kürzung (z. B. Server-Limit 100) neu aufbauen.
+		for c in _chat_log.get_children():
+			if c != _chat_empty_label:
+				_chat_log.remove_child(c)
+				c.queue_free()
+		_chat_rendered_count = 0
+	var added := false
+	while _chat_rendered_count < msgs.size():
+		var item = msgs[_chat_rendered_count]
+		_chat_rendered_count += 1
+		if item is Dictionary and str(item.get("message", "")) != "":
+			_append_chat_message(item)
+			added = true
+	if _chat_empty_label != null and is_instance_valid(_chat_empty_label):
+		_chat_empty_label.visible = _chat_rendered_count == 0
+	if added and _chat_panel.visible:
+		call_deferred("_scroll_chat_bottom")
 
 func _append_chat_message(msg: Dictionary) -> void:
 	if _chat_log == null:
@@ -854,7 +892,17 @@ func _append_chat_message(msg: Dictionary) -> void:
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_log.add_child(lbl)
-	call_deferred("_scroll_chat_bottom")
+
+func _on_chat_text_submitted(_text: String) -> void:
+	_on_chat_send_pressed()
+
+func _on_chat_input_gui_input(event: InputEvent) -> void:
+	# Enter im Web zuverlässig abfangen (text_submitted feuert dort nicht immer).
+	if event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo and (key_event.keycode == KEY_ENTER or key_event.keycode == KEY_KP_ENTER):
+			_on_chat_send_pressed()
+			_chat_input.accept_event()
 
 func _on_chat_send_pressed() -> void:
 	if _chat_input == null:

@@ -1,6 +1,6 @@
 {
-  "version": 9,
-  "source": "Imgflip meme templates (https://imgflip.com)",
+  "version": 10,
+  "source": "Imgflip + MemeGen meme templates (real viral templates from the internet)",
   "memes": [
     {
       "id": 1,
@@ -10,7 +10,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/30b1gx.jpg",
-      "imgflip_id": "181913649"
+      "imgflip_id": "181913649",
+      "categories": [
+        "beziehungen",
+        "reaktion"
+      ]
     },
     {
       "id": 2,
@@ -20,7 +24,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1g8my4.jpg",
-      "imgflip_id": "87743020"
+      "imgflip_id": "87743020",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 3,
@@ -30,7 +38,10 @@
       "height": 427,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1ur9b0.jpg",
-      "imgflip_id": "112126428"
+      "imgflip_id": "112126428",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 4,
@@ -40,7 +51,10 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3oevdk.jpg",
-      "imgflip_id": "222403160"
+      "imgflip_id": "222403160",
+      "categories": [
+        "arbeit"
+      ]
     },
     {
       "id": 5,
@@ -50,7 +64,11 @@
       "height": 494,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3lmzyx.jpg",
-      "imgflip_id": "217743513"
+      "imgflip_id": "217743513",
+      "categories": [
+        "alltag",
+        "gaming"
+      ]
     },
     {
       "id": 6,
@@ -60,7 +78,10 @@
       "height": 360,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/46e43q.png",
-      "imgflip_id": "252600902"
+      "imgflip_id": "252600902",
+      "categories": [
+        "gaming"
+      ]
     },
     {
       "id": 7,
@@ -70,7 +91,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/5c7lwq.png",
-      "imgflip_id": "322841258"
+      "imgflip_id": "322841258",
+      "categories": [
+        "beziehungen",
+        "arbeit"
+      ]
     },
     {
       "id": 8,
@@ -80,7 +105,11 @@
       "height": 411,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/26jxvz.jpg",
-      "imgflip_id": "131940431"
+      "imgflip_id": "131940431",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 9,
@@ -90,7 +119,10 @@
       "height": 611,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/22bdq6.jpg",
-      "imgflip_id": "124822590"
+      "imgflip_id": "124822590",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 10,
@@ -100,7 +132,10 @@
       "height": 375,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/23ls.jpg",
-      "imgflip_id": "97984"
+      "imgflip_id": "97984",
+      "categories": [
+        "reaktion"
+      ]
     },
     {
       "id": 11,
@@ -110,7 +145,11 @@
       "height": 459,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/28j0te.jpg",
-      "imgflip_id": "135256802"
+      "imgflip_id": "135256802",
+      "categories": [
+        "beziehungen",
+        "arbeit"
+      ]
     },
     {
       "id": 12,
@@ -120,7 +159,10 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/261o3j.jpg",
-      "imgflip_id": "131087935"
+      "imgflip_id": "131087935",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 13,
@@ -130,7 +172,11 @@
       "height": 435,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1ihzfe.jpg",
-      "imgflip_id": "91538330"
+      "imgflip_id": "91538330",
+      "categories": [
+        "alltag",
+        "tiere"
+      ]
     },
     {
       "id": 14,
@@ -140,7 +186,11 @@
       "height": 403,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2fm6x.jpg",
-      "imgflip_id": "4087833"
+      "imgflip_id": "4087833",
+      "categories": [
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 15,
@@ -150,7 +200,12 @@
       "height": 630,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1c1uej.jpg",
-      "imgflip_id": "80707627"
+      "imgflip_id": "80707627",
+      "categories": [
+        "alltag",
+        "beziehungen",
+        "reaktion"
+      ]
     },
     {
       "id": 16,
@@ -160,7 +215,12 @@
       "height": 412,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/345v97.jpg",
-      "imgflip_id": "188390779"
+      "imgflip_id": "188390779",
+      "categories": [
+        "tiere",
+        "beziehungen",
+        "reaktion"
+      ]
     },
     {
       "id": 17,
@@ -170,7 +230,10 @@
       "height": 361,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/24y43o.jpg",
-      "imgflip_id": "129242436"
+      "imgflip_id": "129242436",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 18,
@@ -180,7 +243,10 @@
       "height": 499,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2odckz.jpg",
-      "imgflip_id": "161865971"
+      "imgflip_id": "161865971",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 19,
@@ -190,7 +256,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/54hjww.jpg",
-      "imgflip_id": "309868304"
+      "imgflip_id": "309868304",
+      "categories": [
+        "beziehungen",
+        "arbeit"
+      ]
     },
     {
       "id": 20,
@@ -200,7 +270,11 @@
       "height": 335,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1bij.jpg",
-      "imgflip_id": "61579"
+      "imgflip_id": "61579",
+      "categories": [
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 21,
@@ -210,7 +284,10 @@
       "height": 471,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/21uy0f.jpg",
-      "imgflip_id": "124055727"
+      "imgflip_id": "124055727",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 22,
@@ -220,7 +297,10 @@
       "height": 387,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/9ehk.jpg",
-      "imgflip_id": "438680"
+      "imgflip_id": "438680",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 23,
@@ -230,7 +310,11 @@
       "height": 353,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1otk96.jpg",
-      "imgflip_id": "102156234"
+      "imgflip_id": "102156234",
+      "categories": [
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 24,
@@ -240,7 +324,12 @@
       "height": 496,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/8d317n.png",
-      "imgflip_id": "505705955"
+      "imgflip_id": "505705955",
+      "categories": [
+        "gaming",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 25,
@@ -250,7 +339,11 @@
       "height": 575,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1o00in.jpg",
-      "imgflip_id": "100777631"
+      "imgflip_id": "100777631",
+      "categories": [
+        "tiere",
+        "alltag"
+      ]
     },
     {
       "id": 26,
@@ -260,7 +353,10 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1b42wl.jpg",
-      "imgflip_id": "79132341"
+      "imgflip_id": "79132341",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 27,
@@ -270,7 +366,10 @@
       "height": 436,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/26am.jpg",
-      "imgflip_id": "101470"
+      "imgflip_id": "101470",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 28,
@@ -280,7 +379,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/46hhvr.jpg",
-      "imgflip_id": "252758727"
+      "imgflip_id": "252758727",
+      "categories": [
+        "alltag",
+        "beziehungen"
+      ]
     },
     {
       "id": 29,
@@ -290,7 +393,12 @@
       "height": 420,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/145qvv.jpg",
-      "imgflip_id": "67452763"
+      "imgflip_id": "67452763",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 30,
@@ -300,7 +408,11 @@
       "height": 418,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1wz1x.jpg",
-      "imgflip_id": "3218037"
+      "imgflip_id": "3218037",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 31,
@@ -310,7 +422,11 @@
       "height": 464,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/gtj5t.jpg",
-      "imgflip_id": "28251713"
+      "imgflip_id": "28251713",
+      "categories": [
+        "alltag",
+        "beziehungen"
+      ]
     },
     {
       "id": 32,
@@ -320,7 +436,10 @@
       "height": 466,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2ybua0.png",
-      "imgflip_id": "178591752"
+      "imgflip_id": "178591752",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 33,
@@ -330,7 +449,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1jwhww.jpg",
-      "imgflip_id": "93895088"
+      "imgflip_id": "93895088",
+      "categories": [
+        "gaming",
+        "arbeit"
+      ]
     },
     {
       "id": 34,
@@ -340,7 +463,11 @@
       "height": 492,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/43a45p.png",
-      "imgflip_id": "247375501"
+      "imgflip_id": "247375501",
+      "categories": [
+        "tiere",
+        "gaming"
+      ]
     },
     {
       "id": 35,
@@ -350,7 +477,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2za3u1.jpg",
-      "imgflip_id": "180190441"
+      "imgflip_id": "180190441",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 36,
@@ -360,7 +491,12 @@
       "height": 282,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/wxica.jpg",
-      "imgflip_id": "55311130"
+      "imgflip_id": "55311130",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 37,
@@ -370,7 +506,11 @@
       "height": 540,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/64sz4u.png",
-      "imgflip_id": "370867422"
+      "imgflip_id": "370867422",
+      "categories": [
+        "beziehungen",
+        "reaktion"
+      ]
     },
     {
       "id": 38,
@@ -380,7 +520,12 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/4pn1an.png",
-      "imgflip_id": "284929871"
+      "imgflip_id": "284929871",
+      "categories": [
+        "beziehungen",
+        "gaming",
+        "reaktion"
+      ]
     },
     {
       "id": 39,
@@ -390,7 +535,12 @@
       "height": 601,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/gk5el.jpg",
-      "imgflip_id": "27813981"
+      "imgflip_id": "27813981",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 40,
@@ -400,7 +550,10 @@
       "height": 360,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1h7in3.jpg",
-      "imgflip_id": "89370399"
+      "imgflip_id": "89370399",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 41,
@@ -410,7 +563,11 @@
       "height": 533,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2gnnjh.jpg",
-      "imgflip_id": "148909805"
+      "imgflip_id": "148909805",
+      "categories": [
+        "tiere",
+        "reaktion"
+      ]
     },
     {
       "id": 42,
@@ -420,7 +577,12 @@
       "height": 297,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1e7ql7.jpg",
-      "imgflip_id": "84341851"
+      "imgflip_id": "84341851",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 43,
@@ -430,7 +592,12 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2kbn1e.jpg",
-      "imgflip_id": "155067746"
+      "imgflip_id": "155067746",
+      "categories": [
+        "tiere",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 44,
@@ -440,7 +607,12 @@
       "height": 414,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1bgw.jpg",
-      "imgflip_id": "61520"
+      "imgflip_id": "61520",
+      "categories": [
+        "alltag",
+        "gaming",
+        "reaktion"
+      ]
     },
     {
       "id": 45,
@@ -450,7 +622,10 @@
       "height": 476,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3pdf2w.png",
-      "imgflip_id": "224015000"
+      "imgflip_id": "224015000",
+      "categories": [
+        "arbeit"
+      ]
     },
     {
       "id": 46,
@@ -460,7 +635,11 @@
       "height": 358,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2xscjb.png",
-      "imgflip_id": "177682295"
+      "imgflip_id": "177682295",
+      "categories": [
+        "arbeit",
+        "beziehungen"
+      ]
     },
     {
       "id": 47,
@@ -470,7 +649,11 @@
       "height": 403,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/72epa9.png",
-      "imgflip_id": "427308417"
+      "imgflip_id": "427308417",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 48,
@@ -480,7 +663,11 @@
       "height": 352,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/19vcz0.jpg",
-      "imgflip_id": "77045868"
+      "imgflip_id": "77045868",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 49,
@@ -490,7 +677,10 @@
       "height": 180,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3gdsh1.jpg",
-      "imgflip_id": "208915813"
+      "imgflip_id": "208915813",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 50,
@@ -500,7 +690,11 @@
       "height": 473,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/8tw3vb.png",
-      "imgflip_id": "533936279"
+      "imgflip_id": "533936279",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
     },
     {
       "id": 51,
@@ -510,7 +704,12 @@
       "height": 440,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2tzo2k.jpg",
-      "imgflip_id": "171305372"
+      "imgflip_id": "171305372",
+      "categories": [
+        "tiere",
+        "beziehungen",
+        "alltag"
+      ]
     },
     {
       "id": 52,
@@ -520,7 +719,10 @@
       "height": 360,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1tl71a.jpg",
-      "imgflip_id": "110163934"
+      "imgflip_id": "110163934",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 53,
@@ -530,7 +732,12 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/38el31.jpg",
-      "imgflip_id": "195515965"
+      "imgflip_id": "195515965",
+      "categories": [
+        "alltag",
+        "beziehungen",
+        "reaktion"
+      ]
     },
     {
       "id": 54,
@@ -540,7 +747,11 @@
       "height": 480,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/29v4rt.jpg",
-      "imgflip_id": "137501417"
+      "imgflip_id": "137501417",
+      "categories": [
+        "beziehungen",
+        "gaming"
+      ]
     },
     {
       "id": 55,
@@ -550,7 +761,11 @@
       "height": 480,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1itoun.jpg",
-      "imgflip_id": "92084495"
+      "imgflip_id": "92084495",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 56,
@@ -560,7 +775,10 @@
       "height": 551,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3eqjd8.jpg",
-      "imgflip_id": "206151308"
+      "imgflip_id": "206151308",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 57,
@@ -570,7 +788,11 @@
       "height": 567,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/5v6gwj.jpg",
-      "imgflip_id": "354700819"
+      "imgflip_id": "354700819",
+      "categories": [
+        "beziehungen",
+        "alltag"
+      ]
     },
     {
       "id": 58,
@@ -580,7 +802,11 @@
       "height": 512,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/33e92f.jpg",
-      "imgflip_id": "187102311"
+      "imgflip_id": "187102311",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
     },
     {
       "id": 59,
@@ -590,7 +816,12 @@
       "height": 366,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3i7p.jpg",
-      "imgflip_id": "163573"
+      "imgflip_id": "163573",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
     },
     {
       "id": 60,
@@ -600,7 +831,11 @@
       "height": 497,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1yz6z4.jpg",
-      "imgflip_id": "119215120"
+      "imgflip_id": "119215120",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 61,
@@ -610,7 +845,12 @@
       "height": 362,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/58eyvu.png",
-      "imgflip_id": "316466202"
+      "imgflip_id": "316466202",
+      "categories": [
+        "tiere",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 62,
@@ -620,7 +860,12 @@
       "height": 562,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1bip.jpg",
-      "imgflip_id": "61585"
+      "imgflip_id": "61585",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
     },
     {
       "id": 63,
@@ -630,7 +875,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/434i5j.png",
-      "imgflip_id": "247113703"
+      "imgflip_id": "247113703",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 64,
@@ -640,7 +889,10 @@
       "height": 579,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3kwur5.jpg",
-      "imgflip_id": "216523697"
+      "imgflip_id": "216523697",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 65,
@@ -650,7 +902,11 @@
       "height": 572,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2reqtg.png",
-      "imgflip_id": "166969924"
+      "imgflip_id": "166969924",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 66,
@@ -660,7 +916,11 @@
       "height": 343,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/24zoa8.jpg",
-      "imgflip_id": "129315248"
+      "imgflip_id": "129315248",
+      "categories": [
+        "beziehungen",
+        "alltag"
+      ]
     },
     {
       "id": 67,
@@ -670,7 +930,11 @@
       "height": 633,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3po4m7.jpg",
-      "imgflip_id": "224514655"
+      "imgflip_id": "224514655",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
     },
     {
       "id": 68,
@@ -680,7 +944,10 @@
       "height": 631,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1nck6k.jpg",
-      "imgflip_id": "99683372"
+      "imgflip_id": "99683372",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 69,
@@ -690,7 +957,10 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/m78d.jpg",
-      "imgflip_id": "1035805"
+      "imgflip_id": "1035805",
+      "categories": [
+        "arbeit"
+      ]
     },
     {
       "id": 70,
@@ -700,7 +970,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1w7ygt.jpg",
-      "imgflip_id": "114585149"
+      "imgflip_id": "114585149",
+      "categories": [
+        "tiere",
+        "alltag"
+      ]
     },
     {
       "id": 71,
@@ -710,7 +984,12 @@
       "height": 470,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/4acd7j.png",
-      "imgflip_id": "259237855"
+      "imgflip_id": "259237855",
+      "categories": [
+        "beziehungen",
+        "gaming",
+        "reaktion"
+      ]
     },
     {
       "id": 72,
@@ -720,7 +999,12 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3qqcim.png",
-      "imgflip_id": "226297822"
+      "imgflip_id": "226297822",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 73,
@@ -730,7 +1014,11 @@
       "height": 312,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1qg8fp.jpg",
-      "imgflip_id": "104893621"
+      "imgflip_id": "104893621",
+      "categories": [
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 74,
@@ -740,7 +1028,11 @@
       "height": 475,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3nx72a.png",
-      "imgflip_id": "221578498"
+      "imgflip_id": "221578498",
+      "categories": [
+        "beziehungen",
+        "gaming"
+      ]
     },
     {
       "id": 75,
@@ -750,7 +1042,11 @@
       "height": 360,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1tkjq9.jpg",
-      "imgflip_id": "110133729"
+      "imgflip_id": "110133729",
+      "categories": [
+        "beziehungen",
+        "alltag"
+      ]
     },
     {
       "id": 76,
@@ -760,7 +1056,10 @@
       "height": 480,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1bhw.jpg",
-      "imgflip_id": "61556"
+      "imgflip_id": "61556",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 77,
@@ -770,7 +1069,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2eeunw.jpg",
-      "imgflip_id": "145139900"
+      "imgflip_id": "145139900",
+      "categories": [
+        "tiere",
+        "beziehungen"
+      ]
     },
     {
       "id": 78,
@@ -780,7 +1083,11 @@
       "height": 320,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/27qxmb.jpg",
-      "imgflip_id": "133946291"
+      "imgflip_id": "133946291",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
     },
     {
       "id": 79,
@@ -790,7 +1097,11 @@
       "height": 600,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1op9wy.jpg",
-      "imgflip_id": "101956210"
+      "imgflip_id": "101956210",
+      "categories": [
+        "tiere",
+        "alltag"
+      ]
     },
     {
       "id": 80,
@@ -800,7 +1111,11 @@
       "height": 360,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/3vfrmx.jpg",
-      "imgflip_id": "234202281"
+      "imgflip_id": "234202281",
+      "categories": [
+        "beziehungen",
+        "alltag"
+      ]
     },
     {
       "id": 81,
@@ -810,7 +1125,11 @@
       "height": 441,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2oo7h0.jpg",
-      "imgflip_id": "162372564"
+      "imgflip_id": "162372564",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 82,
@@ -820,7 +1139,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/176h0h.jpg",
-      "imgflip_id": "72525473"
+      "imgflip_id": "72525473",
+      "categories": [
+        "gaming",
+        "beziehungen"
+      ]
     },
     {
       "id": 83,
@@ -830,7 +1153,10 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/65939r.jpg",
-      "imgflip_id": "371619279"
+      "imgflip_id": "371619279",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 84,
@@ -840,7 +1166,12 @@
       "height": 400,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/39t1o.jpg",
-      "imgflip_id": "5496396"
+      "imgflip_id": "5496396",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 85,
@@ -850,7 +1181,10 @@
       "height": 446,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1yxkcp.jpg",
-      "imgflip_id": "119139145"
+      "imgflip_id": "119139145",
+      "categories": [
+        "alltag"
+      ]
     },
     {
       "id": 86,
@@ -860,7 +1194,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/5o32tt.png",
-      "imgflip_id": "342785297"
+      "imgflip_id": "342785297",
+      "categories": [
+        "arbeit",
+        "beziehungen"
+      ]
     },
     {
       "id": 87,
@@ -870,7 +1208,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/28s2gu.jpg",
-      "imgflip_id": "135678846"
+      "imgflip_id": "135678846",
+      "categories": [
+        "arbeit",
+        "beziehungen"
+      ]
     },
     {
       "id": 88,
@@ -880,7 +1222,12 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/1iruch.jpg",
-      "imgflip_id": "91998305"
+      "imgflip_id": "91998305",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
     },
     {
       "id": 89,
@@ -890,7 +1237,11 @@
       "height": 629,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/5youx3.jpg",
-      "imgflip_id": "360597639"
+      "imgflip_id": "360597639",
+      "categories": [
+        "gaming",
+        "arbeit"
+      ]
     },
     {
       "id": 90,
@@ -900,7 +1251,11 @@
       "height": 575,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2cjr7j.jpg",
-      "imgflip_id": "142009471"
+      "imgflip_id": "142009471",
+      "categories": [
+        "alltag",
+        "tiere"
+      ]
     },
     {
       "id": 91,
@@ -910,7 +1265,11 @@
       "height": 416,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/54d9lj.png",
-      "imgflip_id": "309668311"
+      "imgflip_id": "309668311",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
     },
     {
       "id": 92,
@@ -920,7 +1279,10 @@
       "height": 600,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/9sw43.jpg",
-      "imgflip_id": "16464531"
+      "imgflip_id": "16464531",
+      "categories": [
+        "beziehungen"
+      ]
     },
     {
       "id": 93,
@@ -930,7 +1292,11 @@
       "height": 284,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/44eggm.png",
-      "imgflip_id": "249257686"
+      "imgflip_id": "249257686",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 94,
@@ -940,7 +1306,11 @@
       "height": 350,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/hlmst.jpg",
-      "imgflip_id": "29562797"
+      "imgflip_id": "29562797",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
     },
     {
       "id": 95,
@@ -950,7 +1320,12 @@
       "height": 618,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/21tqf4.jpg",
-      "imgflip_id": "123999232"
+      "imgflip_id": "123999232",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
     },
     {
       "id": 96,
@@ -960,7 +1335,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/8k0sa.jpg",
-      "imgflip_id": "14371066"
+      "imgflip_id": "14371066",
+      "categories": [
+        "arbeit",
+        "alltag"
+      ]
     },
     {
       "id": 97,
@@ -970,7 +1349,11 @@
       "height": 323,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/26hg.jpg",
-      "imgflip_id": "101716"
+      "imgflip_id": "101716",
+      "categories": [
+        "gaming",
+        "arbeit"
+      ]
     },
     {
       "id": 98,
@@ -980,7 +1363,11 @@
       "height": 300,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/hmt3v.jpg",
-      "imgflip_id": "29617627"
+      "imgflip_id": "29617627",
+      "categories": [
+        "gaming",
+        "beziehungen"
+      ]
     },
     {
       "id": 99,
@@ -990,7 +1377,11 @@
       "height": 640,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2896ro.jpg",
-      "imgflip_id": "134797956"
+      "imgflip_id": "134797956",
+      "categories": [
+        "beziehungen",
+        "arbeit"
+      ]
     },
     {
       "id": 100,
@@ -1000,7 +1391,376 @@
       "height": 354,
       "content_type": "image/jpeg",
       "source": "https://i.imgflip.com/2t8r9a.png",
-      "imgflip_id": "170049790"
+      "imgflip_id": "170049790",
+      "categories": [
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 101,
+      "name": "Bongo Cat",
+      "file": "101.jpg",
+      "width": 600,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/bongo.jpg",
+      "memegen_id": "bongo",
+      "categories": [
+        "tiere",
+        "gaming",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 102,
+      "name": "Doge",
+      "file": "102.jpg",
+      "width": 600,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/doge.jpg",
+      "memegen_id": "doge",
+      "categories": [
+        "tiere",
+        "alltag"
+      ]
+    },
+    {
+      "id": 103,
+      "name": "Success Kid",
+      "file": "103.jpg",
+      "width": 622,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/success.jpg",
+      "memegen_id": "success",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "gaming"
+      ]
+    },
+    {
+      "id": 104,
+      "name": "Scumbag Steve",
+      "file": "104.jpg",
+      "width": 600,
+      "height": 604,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/ss.jpg",
+      "memegen_id": "ss",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 105,
+      "name": "Good Guy Greg",
+      "file": "105.jpg",
+      "width": 960,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/ggg.jpg",
+      "memegen_id": "ggg",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "arbeit"
+      ]
+    },
+    {
+      "id": 106,
+      "name": "Socially Awkward Penguin",
+      "file": "106.jpg",
+      "width": 600,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/awkward.jpg",
+      "memegen_id": "awkward",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 107,
+      "name": "Facepalm",
+      "file": "107.jpg",
+      "width": 679,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/facepalm.jpg",
+      "memegen_id": "facepalm",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "gaming",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 108,
+      "name": "Stonks",
+      "file": "108.jpg",
+      "width": 854,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/stonks.jpg",
+      "memegen_id": "stonks",
+      "categories": [
+        "arbeit",
+        "gaming"
+      ]
+    },
+    {
+      "id": 109,
+      "name": "Kombucha Girl",
+      "file": "109.jpg",
+      "width": 698,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/kombucha.jpg",
+      "memegen_id": "kombucha",
+      "categories": [
+        "alltag",
+        "beziehungen",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 110,
+      "name": "Khaby Lame Shrug",
+      "file": "110.jpg",
+      "width": 601,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/khaby-lame.jpg",
+      "memegen_id": "khaby-lame",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 111,
+      "name": "Shut Up and Take My Money!",
+      "file": "111.jpg",
+      "width": 1066,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/money.jpg",
+      "memegen_id": "money",
+      "categories": [
+        "alltag",
+        "beziehungen",
+        "gaming"
+      ]
+    },
+    {
+      "id": 112,
+      "name": "Will Smith Slapping Chris Rock",
+      "file": "112.jpg",
+      "width": 973,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/slap.jpg",
+      "memegen_id": "slap",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 113,
+      "name": "What Color Do You Want Your Dragon",
+      "file": "113.jpg",
+      "width": 603,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/dragon.jpg",
+      "memegen_id": "dragon",
+      "categories": [
+        "alltag",
+        "arbeit"
+      ]
+    },
+    {
+      "id": 114,
+      "name": "No Soup for You",
+      "file": "114.jpg",
+      "width": 600,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/soup-nazi.jpg",
+      "memegen_id": "soup-nazi",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 115,
+      "name": "We Don't Do That Here",
+      "file": "115.jpg",
+      "width": 707,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/wddth.jpg",
+      "memegen_id": "wddth",
+      "categories": [
+        "arbeit",
+        "beziehungen",
+        "gaming",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 116,
+      "name": "Stop It, Get Some Help",
+      "file": "116.jpg",
+      "width": 1066,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/stop-it.jpg",
+      "memegen_id": "stop-it",
+      "categories": [
+        "arbeit",
+        "gaming",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 117,
+      "name": "Condescending Wonka",
+      "file": "117.jpg",
+      "width": 834,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/wonka.jpg",
+      "memegen_id": "wonka",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 118,
+      "name": "Xzibit Yo Dawg",
+      "file": "118.jpg",
+      "width": 900,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/yodawg.jpg",
+      "memegen_id": "yodawg",
+      "categories": [
+        "gaming",
+        "arbeit"
+      ]
+    },
+    {
+      "id": 119,
+      "name": "Y U NO Guy",
+      "file": "119.jpg",
+      "width": 798,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/yuno.jpg",
+      "memegen_id": "yuno",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 120,
+      "name": "Philosoraptor",
+      "file": "120.jpg",
+      "width": 600,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/philosoraptor.jpg",
+      "memegen_id": "philosoraptor",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 121,
+      "name": "I Have No Idea What I'm Doing",
+      "file": "121.jpg",
+      "width": 941,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/noidea.jpg",
+      "memegen_id": "noidea",
+      "categories": [
+        "arbeit",
+        "alltag",
+        "gaming",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 122,
+      "name": "Drunk Baby",
+      "file": "122.jpg",
+      "width": 902,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/drunk.jpg",
+      "memegen_id": "drunk",
+      "categories": [
+        "beziehungen",
+        "alltag",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 123,
+      "name": "Matrix Morpheus",
+      "file": "123.jpg",
+      "width": 990,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/morpheus.jpg",
+      "memegen_id": "morpheus",
+      "categories": [
+        "alltag",
+        "arbeit",
+        "reaktion"
+      ]
+    },
+    {
+      "id": 124,
+      "name": "Awkward Moment Seal",
+      "file": "124.jpg",
+      "width": 1068,
+      "height": 600,
+      "content_type": "image/jpeg",
+      "source": "https://api.memegen.link/images/ams.jpg",
+      "memegen_id": "ams",
+      "categories": [
+        "tiere",
+        "beziehungen",
+        "reaktion"
+      ]
     }
+  ],
+  "sources": [
+    "Imgflip meme templates (https://imgflip.com)",
+    "MemeGen templates (https://memegen.link)"
   ]
 }

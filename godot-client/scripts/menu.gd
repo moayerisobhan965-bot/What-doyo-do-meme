@@ -4,6 +4,7 @@ extends Control
 var _avatar_rect: TextureRect
 var _username_label: Label
 var _stats_label: Label
+var _sound_button: Button
 
 func _ready() -> void:
 	if not Global.is_logged_in():
@@ -74,9 +75,28 @@ func _build_ui() -> void:
 		guest_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		outer.add_child(guest_hint)
 
+	var profile_btn := UI.button_secondary("👤 Profil & Profilbild bearbeiten", 24)
+	profile_btn.pressed.connect(_go.bind("res://scenes/profile.tscn"))
+	outer.add_child(profile_btn)
+
+	_sound_button = UI.button_secondary("", 24)
+	_sound_button.pressed.connect(_on_sound_toggle)
+	_update_sound_button()
+	outer.add_child(_sound_button)
+
 	var logout_btn := UI.button_danger("🚪 Abmelden", 24)
 	logout_btn.pressed.connect(_on_logout_pressed)
 	outer.add_child(logout_btn)
+
+func _update_sound_button() -> void:
+	if _sound_button != null:
+		_sound_button.text = "🔊 Soundeffekte: An" if Global.sound_enabled else "🔇 Soundeffekte: Aus"
+
+func _on_sound_toggle() -> void:
+	Global.toggle_sound()
+	_update_sound_button()
+	if Global.sound_enabled:
+		Global.play_sound("vine_boom", -6.0)
 
 func _on_avatar_loaded(tex: ImageTexture) -> void:
 	if _avatar_rect != null and is_instance_valid(_avatar_rect) and tex != null:
@@ -93,6 +113,10 @@ func _on_me_result(_result: int, code: int, text: String) -> void:
 			Global.update_user(data)
 			if _username_label != null:
 				_username_label.text = str(data.get("username", "Spieler"))
+			var new_avatar := str(data.get("avatar_url", "/avatars/brown_man.png"))
+			if new_avatar == "":
+				new_avatar = "/avatars/brown_man.png"
+			Global.fetch_texture(new_avatar, _on_avatar_loaded)
 		return
 	if code == 401:
 		_on_logout_pressed()

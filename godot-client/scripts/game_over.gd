@@ -3,6 +3,7 @@ extends Control
 
 func _ready() -> void:
 	_build_ui()
+	Global.play_random_sound(0.5)
 
 func _build_ui() -> void:
 	add_child(UI.background())

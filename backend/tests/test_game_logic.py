@@ -1,4 +1,4 @@
-"""Unit-Tests für die v9-Spielregeln (GameLogic, ohne DB/Redis/Netzwerk).
+"""Unit-Tests für die v10-Spielregeln (GameLogic, ohne DB/Redis/Netzwerk).
 
 Ausführen:
     python3 -m unittest discover -s backend/tests -p 'test_game_logic.py' -v
@@ -23,6 +23,14 @@ _spec.loader.exec_module(app_module)
 class FakeStore:
     def __init__(self):
         self.rooms = {}
+        self.client = self
+
+    async def keys(self, pattern):
+        prefix = pattern.rstrip("*")
+        return [f"room:{code}" for code in self.rooms if f"room:{code}".startswith(prefix)]
+
+    async def delete(self, key):
+        return 1
 
     async def set_room_state(self, room_code, room, ttl=86400):
         self.rooms[room_code] = json.loads(json.dumps(room))
@@ -353,6 +361,59 @@ class GameLogicTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(last["winners"]), 1)
         self.assertEqual(last["meme_url"], last["winners"][0]["meme_url"])
         self.assertNotIn("2", last["scores"])
+
+    async def test_v10_curated_round_same_category(self):
+        """v10: Caption und alle 6 Memes einer Runde kommen aus derselben Kategorie."""
+        await self.make_room(3)
+        for _ in range(5):
+            room = await self.begin_round()
+            cat = room["drawn_category"]
+            self.assertIn(cat, app_module.CAPTION_BANK)
+            self.assertIn(room["drawn_caption"], app_module.CAPTION_BANK[cat])
+            self.assertEqual(len(room["round_memes"]), 6)
+            ids = set()
+            for meme in room["round_memes"]:
+                self.assertIn(cat, app_module.MEME_BY_ID[int(meme["id"])]["categories"])
+                ids.add(int(meme["id"]))
+            self.assertEqual(len(ids), 6)
+            ev = self.manager.events_of("round_started")[-1]
+            self.assertEqual(ev["category"], cat)
+            # Nächste Runde starten, ohne das Spiel zu beenden
+            room = await self.store.get_room_state("1234")
+            room["current_round"] = 0
+            room["state"] = "playing"
+            await self.store.set_room_state("1234", room)
+
+    async def test_v10_random_match_groups_exact_settings_and_autostarts(self):
+        """v10: Random Match gruppiert nur identische Einstellungen und startet automatisch."""
+        first = await self.logic.join_random_match("1", "Host", 2, 2)
+        self.assertTrue(first["code"].isdigit())
+        self.assertFalse(first["joined"])
+        code = first["code"]
+        self.assertTrue(first["room"]["is_random"])
+        # Host darf Random-Match nicht vorzeitig starten
+        with self.assertRaises(ValueError):
+            await self.logic.start_game(code, "1")
+        # Andere Einstellungen dürfen nicht in denselben Raum kommen
+        other = await self.logic.join_random_match("9", "Andere", 4, 2)
+        self.assertNotEqual(other["code"], code)
+        self.assertFalse(other["joined"])
+        # Gleiche Einstellungen → in bestehenden Raum, voll → Auto-Start + Runde 1
+        second = await self.logic.join_random_match("2", "Player2", 2, 2)
+        self.assertEqual(second["code"], code)
+        self.assertTrue(second["joined"])
+        self.assertEqual(second["room"]["state"], "playing")
+        self.assertEqual(second["room"]["current_round"], 1)
+        self.assertEqual(len(second["room"]["players"]), 2)
+        self.assertEqual(len(second["room"]["round_memes"]), 6)
+        self.assertTrue(self.manager.events_of("game_started", code))
+        self.assertTrue(self.manager.events_of("round_started", code))
+
+    async def test_v10_filter_insults(self):
+        self.assertEqual(app_module.filter_insults("Du Idiot!"), "Du #####!")
+        self.assertEqual(len(app_module.filter_insults("Hurensohn, du dummer Trottel")), len("Hurensohn, du dummer Trottel"))
+        self.assertEqual(app_module.filter_insults("Alter, dein Spruch ist fresh 😂"),
+                         "Alter, dein Spruch ist fresh 😂")
 
     async def test_lobby_permissions_and_reconnect(self):
         await self.make_room(2, max_players=2)

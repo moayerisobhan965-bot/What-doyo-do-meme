@@ -150,6 +150,10 @@ func _build_ui() -> void:
 	_invites_button.visible = not Global.is_guest()
 	extra_row.add_child(_invites_button)
 
+	var random_hint := UI.label("🎲 Random Match: Wartende mit gleicher Spielerzahl und gleichen Runden werden automatisch zusammengebracht.", 17, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	random_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(random_hint)
+
 	_invites_panel = VBoxContainer.new()
 	_invites_panel.add_theme_constant_override("separation", 8)
 	_invites_panel.visible = false
@@ -252,7 +256,8 @@ func _on_random_pressed() -> void:
 	_busy = true
 	_rounds_limit = _selected_rounds_limit()
 	_random_button.disabled = true
-	_set_status("🎲 Random Match wird gesucht...")
+	var rounds_text := "unbegrenzt" if _rounds_limit == 0 else ("%d Runden" % _rounds_limit)
+	_set_status("🎲 Suche Random Match: %d Spieler, %s..." % [_player_count, rounds_text], UI.GOLD)
 	Global.http(HTTPClient.METHOD_POST, "/api/rooms/random",
 		{"max_players": _player_count, "rounds_limit": _rounds_limit}, _on_random_result)
 
@@ -356,7 +361,13 @@ func _on_ws_message(msg: Dictionary) -> void:
 		if msg.has("room") and msg["room"] is Dictionary:
 			Global.room = msg["room"]
 			_joining = false
-			get_tree().change_scene_to_file("res://scenes/lobby.tscn")
+			var state := str(Global.room.get("state", "lobby"))
+			if state == "game_over":
+				get_tree().change_scene_to_file("res://scenes/game_over.tscn")
+			elif state == "playing" or state == "voting" or state == "result":
+				get_tree().change_scene_to_file("res://scenes/game.tscn")
+			else:
+				get_tree().change_scene_to_file("res://scenes/lobby.tscn")
 	elif event == "error":
 		_reset_connect_ui()
 		Global.close_ws()

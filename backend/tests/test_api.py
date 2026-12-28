@@ -1,5 +1,5 @@
 """
-API Tests (v9)
+API Tests (v10)
 Testet die REST API Endpunkte ohne echte Datenbank/Redis (Store wird gemockt).
 """
 import importlib.util
@@ -41,7 +41,7 @@ class TestHealthCheck:
         data = response.json()
         assert data["status"] in ("healthy", "degraded")
         assert data["app"] == "What Meme"
-        assert data["version"] == "9.0.0"
+        assert data["version"] == "10.0.0"
         assert "database" in data
         assert "redis" in data
         cc = response.headers.get("cache-control", "").lower()
@@ -100,26 +100,26 @@ class TestAuthEndpoints:
 class TestGameEndpoints:
     """Testet Game-Endpunkte"""
 
-    def test_memes_data_100_real_templates(self):
-        """100 echte Memes mit öffentlichen Feldern und v=9-URLs"""
+    def test_memes_data_124_real_templates(self):
+        """124 echte Memes mit öffentlichen Feldern und v=10-URLs"""
         data = backend._public_memes()
         assert isinstance(data, list)
-        assert len(data) == 100
-        assert len(backend.MEME_BY_ID) == 100
+        assert len(data) == 124
+        assert len(backend.MEME_BY_ID) == 124
         for m in data:
             assert set(m.keys()) == {"id", "url", "width", "height", "name"}
-            assert m["url"] == f"/meme-images/{m['id']}.png?v=9"
+            assert m["url"] == f"/meme-images/{m['id']}.png?v=10"
             assert "file" not in m and "source" not in m
 
     def test_public_memes_route(self, monkeypatch):
-        """GET /api/memes liefert die 100 Memes aus dem Cache/Store"""
+        """GET /api/memes liefert die 124 Memes aus dem Cache/Store"""
         fake = _FakeStore()
         monkeypatch.setattr(backend, "store", fake)
         response = client.get("/api/memes")
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 100
-        assert data[0]["url"].endswith(".png?v=9")
+        assert len(data) == 124
+        assert data[0]["url"].endswith(".png?v=10")
         assert set(data[0].keys()) == {"id", "url", "width", "height", "name"}
         cc = response.headers.get("cache-control", "").lower()
         assert "no-store" in cc and "no-transform" in cc
@@ -136,12 +136,59 @@ class TestGameEndpoints:
         assert "id" in data[0] and "text" in data[0]
 
     def test_meme_image_bytes_are_real_jpeg(self):
-        for mid in (1, 45, 100):
+        for mid in (1, 45, 100, 124):
             data = backend.get_meme_bytes(mid)
             assert data[:2] == b"\xff\xd8"
             assert len(data) > 1000
             assert backend.get_meme_content_type(mid) == "image/jpeg"
-        assert backend.MEMES[44]["id"] == 45 and backend.MEMES[99]["id"] == 100
+        assert backend.MEMES[44]["id"] == 45 and backend.MEMES[123]["id"] == 124
+
+    def test_curated_caption_bank_and_meme_categories(self):
+        """v10: 6 Kategorien mit Captions und genug passenden Memes"""
+        assert len(backend.CAPTION_BANK) == 6
+        total_captions = 0
+        for cat, texts in backend.CAPTION_BANK.items():
+            assert len(texts) >= 10, cat
+            total_captions += len(texts)
+            tagged = [m for m in backend.MEMES if cat in m.get("categories", [])]
+            assert len(tagged) >= 6, (cat, len(tagged))
+        assert total_captions == len(backend.CAPTIONS) == 72
+
+    def test_filter_insults_only_replace_insults_with_hash_length(self):
+        """Beleidigungen werden zu '#' in exakt gleicher Länge; freche Sprüche bleiben."""
+        cases = [
+            ("Du bist ein Idiot, aber echt witzig!", "Du bist ein #####, aber echt witzig!"),
+            ("Hurensohn!!!", "#########!!!"),
+            ("Alter, du bist so dumm und blöd!", "Alter, du bist so #### und ####!"),
+            ("Bruh, dein Meme ist echt fresh 😂🔥", "Bruh, dein Meme ist echt fresh 😂🔥"),
+        ]
+        for raw, expected in cases:
+            got = backend.filter_insults(raw)
+            assert got == expected, (raw, got)
+            assert len(got) == len(raw), (raw, got)
+
+    def test_decode_avatar_upload_validation(self):
+        import base64
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+        raw, ctype = backend._decode_avatar_upload("data:image/png;base64," + base64.b64encode(png).decode())
+        assert raw == png and ctype == "image/png"
+        jpg = b"\xff\xd8\xff\xe0" + b"1" * 32
+        raw, ctype = backend._decode_avatar_upload(base64.b64encode(jpg).decode())
+        assert raw == jpg and ctype == "image/jpeg"
+        for bad in ("", "not base64!!!", base64.b64encode(b"GIF89a" + b"x" * 20).decode()):
+            try:
+                backend._decode_avatar_upload(bad)
+                raise AssertionError("ungültiges Bild muss fehlschlagen")
+            except ValueError:
+                pass
+
+    def test_avatar_upload_requires_auth(self):
+        response = client.post("/api/users/me/avatar", json={"image_base64": "abc"})
+        assert response.status_code == 401
+
+    def test_random_match_requires_auth(self):
+        response = client.post("/api/rooms/random", json={"max_players": 4, "rounds_limit": 0})
+        assert response.status_code == 401
 
     def test_create_room(self):
         """Raum erstellen sollte 401 zurückgeben (nicht authentifiziert)"""
@@ -157,7 +204,7 @@ class TestGameEndpoints:
 
     def test_health_version(self):
         response = client.get("/health")
-        assert response.json()["version"] == backend.settings.VERSION == "9.0.0"
+        assert response.json()["version"] == backend.settings.VERSION == "10.0.0"
 
 
 class TestUtcHelpers:

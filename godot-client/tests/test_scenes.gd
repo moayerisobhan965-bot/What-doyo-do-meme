@@ -1,12 +1,12 @@
 extends SceneTree
-## Smoke-Test v9: Alle Szenen + Spielzustände instanziieren und auf Laufzeitfehler prüfen
+## Smoke-Test v10: Alle Szenen + Spielzustände instanziieren und auf Laufzeitfehler prüfen
 ## Ausführen: godot --headless -s res://tests/test_scenes.gd
 
 var fails := 0
 var passes := 0
 
 func _initialize() -> void:
-	print("=== SZENEN-SMOKE-TEST (v9) ===")
+	print("=== SZENEN-SMOKE-TEST (v10) ===")
 
 	var g: Node = root.get_node_or_null("Global")
 	if g:
@@ -26,6 +26,20 @@ func _initialize() -> void:
 			"is_verified": true, "profile_completed": true,
 			"avatar_url": "/avatars/brown_man.png",
 		})
+	if g:
+		if str(g.VERSION) == "10.0.0":
+			passes += 1
+			print("  ✅ Global.VERSION = 10.0.0")
+		else:
+			fails += 1
+			print("❌ Global.VERSION = %s" % str(g.VERSION))
+		var stream = g._get_sound_stream("vine_boom")
+		if stream != null and (stream.get_length() > 0.2 or stream.data.size() > 1000):
+			passes += 1
+			print("  ✅ Echter Sound (vine_boom.mp3) ladbar")
+		else:
+			fails += 1
+			print("❌ Sound vine_boom.mp3 nicht ladbar")
 	await _check_scene("res://scenes/menu.tscn", "Menü")
 	await _check_scene("res://scenes/home.tscn", "Home (Spielen)")
 	await _check_scene("res://scenes/friends.tscn", "Freunde")
@@ -38,6 +52,24 @@ func _initialize() -> void:
 		g.room_code = "1234"
 	await _check_scene("res://scenes/lobby.tscn", "Lobby")
 
+	# Random-Match-Lobby (Warteschlange, kein Start-Button)
+	if g:
+		g.room = _base_room("lobby")
+		g.room["is_random"] = true
+		g.room["max_players"] = 4
+		g.room["rounds_limit"] = 2
+		g.room["players"] = g.room["players"].slice(0, 2)
+		g.room_code = "5678"
+	await _check_scene("res://scenes/lobby.tscn", "Lobby (Random Match)")
+
+	# Profil mit eigenem Profilbild
+	if g:
+		g.room = {}
+		g.user["avatar_url"] = "/avatars/user_1.png?v=abcdef123456"
+	await _check_scene("res://scenes/profile.tscn", "Profil (eigenes Bild)")
+	if g:
+		g.user["avatar_url"] = "/avatars/brown_man.png"
+
 	# Spiel (Runde läuft - alle Spieler senden ein, kein Richter)
 	if g:
 		g.room = _base_room("playing")
@@ -48,6 +80,10 @@ func _initialize() -> void:
 		g.room["submissions"] = {}
 		g.room["votes"] = {}
 		g.room["last_result"] = null
+		g.room["messages"] = [
+			{"player_id": "1", "player_name": "TestUser", "message": "Hi!"},
+			{"player_id": "2", "player_name": "Freund", "message": "Du bist ein #####"},
+		]
 	await _check_scene("res://scenes/game.tscn", "Spiel (playing, Auswahl)")
 
 	# Einsendung gesendet -> Warteansicht
@@ -80,9 +116,9 @@ func _initialize() -> void:
 			"winner_name": "TestUser", "winner_names": ["TestUser"],
 			"winners": [{
 				"id": "1", "name": "TestUser",
-				"meme_url": "/meme-images/1.png?v=9", "meme_id": 1, "votes": 2,
+				"meme_url": "/meme-images/1.png?v=10", "meme_id": 1, "votes": 2,
 			}],
-			"meme_url": "/meme-images/1.png?v=9",
+			"meme_url": "/meme-images/1.png?v=10",
 			"votes": {"1": 2, "2": 1}, "top_votes": 2,
 			"is_tie": false, "is_full_tie": false, "points_awarded": 1,
 			"scores": {"1": 1, "2": 0, "3": 0},
@@ -98,10 +134,10 @@ func _initialize() -> void:
 			"winner_id": "", "winner_ids": ["1", "2"],
 			"winner_name": "TestUser & Freund", "winner_names": ["TestUser", "Freund"],
 			"winners": [
-				{"id": "1", "name": "TestUser", "meme_url": "/meme-images/1.png?v=9", "meme_id": 1, "votes": 2},
-				{"id": "2", "name": "Freund", "meme_url": "/meme-images/2.png?v=9", "meme_id": 2, "votes": 2},
+				{"id": "1", "name": "TestUser", "meme_url": "/meme-images/1.png?v=10", "meme_id": 1, "votes": 2},
+				{"id": "2", "name": "Freund", "meme_url": "/meme-images/2.png?v=10", "meme_id": 2, "votes": 2},
 			],
-			"meme_url": "/meme-images/1.png?v=9",
+			"meme_url": "/meme-images/1.png?v=10",
 			"votes": {"1": 2, "2": 2}, "top_votes": 2,
 			"is_tie": true, "is_full_tie": false, "points_awarded": 2,
 			"scores": {"1": 1, "2": 1, "3": 0},
@@ -118,11 +154,11 @@ func _initialize() -> void:
 			"winner_name": "TestUser & Freund & Dritte",
 			"winner_names": ["TestUser", "Freund", "Dritte"],
 			"winners": [
-				{"id": "1", "name": "TestUser", "meme_url": "/meme-images/1.png?v=9", "meme_id": 1, "votes": 1},
-				{"id": "2", "name": "Freund", "meme_url": "/meme-images/2.png?v=9", "meme_id": 2, "votes": 1},
-				{"id": "3", "name": "Dritte", "meme_url": "/meme-images/3.png?v=9", "meme_id": 3, "votes": 1},
+				{"id": "1", "name": "TestUser", "meme_url": "/meme-images/1.png?v=10", "meme_id": 1, "votes": 1},
+				{"id": "2", "name": "Freund", "meme_url": "/meme-images/2.png?v=10", "meme_id": 2, "votes": 1},
+				{"id": "3", "name": "Dritte", "meme_url": "/meme-images/3.png?v=10", "meme_id": 3, "votes": 1},
 			],
-			"meme_url": "/meme-images/1.png?v=9",
+			"meme_url": "/meme-images/1.png?v=10",
 			"votes": {"1": 1, "2": 1, "3": 1}, "top_votes": 1,
 			"is_tie": true, "is_full_tie": true, "points_awarded": 3,
 			"scores": {"1": 1, "2": 1, "3": 1},
@@ -141,9 +177,9 @@ func _initialize() -> void:
 			"winner_name": "TestUser", "winner_names": ["TestUser"],
 			"winners": [{
 				"id": "1", "name": "TestUser",
-				"meme_url": "/meme-images/1.png?v=9", "meme_id": 1, "votes": 2,
+				"meme_url": "/meme-images/1.png?v=10", "meme_id": 1, "votes": 2,
 			}],
-			"meme_url": "/meme-images/1.png?v=9",
+			"meme_url": "/meme-images/1.png?v=10",
 			"votes": {"1": 2, "2": 1}, "top_votes": 2,
 			"is_tie": false, "is_full_tie": false, "points_awarded": 1,
 			"scores": {"1": 2, "2": 1, "3": 1},
@@ -217,16 +253,16 @@ func _base_room(state: String) -> Dictionary:
 
 func _round_memes() -> Array:
 	return [
-		{"id": 1, "url": "/meme-images/1.png?v=9", "name": "Drake Hotline Bling"},
-		{"id": 2, "url": "/meme-images/2.png?v=9", "name": "Two Buttons"},
-		{"id": 3, "url": "/meme-images/3.png?v=9", "name": "Distracted Boyfriend"},
-		{"id": 4, "url": "/meme-images/4.png?v=9", "name": "Meme 4"},
-		{"id": 5, "url": "/meme-images/5.png?v=9", "name": "Meme 5"},
-		{"id": 6, "url": "/meme-images/6.png?v=9", "name": "Meme 6"},
+		{"id": 1, "url": "/meme-images/1.png?v=10", "name": "Drake Hotline Bling"},
+		{"id": 2, "url": "/meme-images/2.png?v=10", "name": "Two Buttons"},
+		{"id": 3, "url": "/meme-images/3.png?v=10", "name": "Distracted Boyfriend"},
+		{"id": 4, "url": "/meme-images/4.png?v=10", "name": "Meme 4"},
+		{"id": 5, "url": "/meme-images/5.png?v=10", "name": "Meme 5"},
+		{"id": 6, "url": "/meme-images/6.png?v=10", "name": "Meme 6"},
 	]
 
 func _submission(mid: int) -> Dictionary:
-	return {"id": mid, "url": "/meme-images/%d.png?v=9" % mid, "name": "Meme %d" % mid}
+	return {"id": mid, "url": "/meme-images/%d.png?v=10" % mid, "name": "Meme %d" % mid}
 
 func _check_scene(path: String, name: String) -> void:
 	var packed: PackedScene = load(path)

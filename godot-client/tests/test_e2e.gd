@@ -302,8 +302,11 @@ func _submit_memes() -> void:
 			return
 		for key in ["judge_id", "judge_index", "judge"]:
 			if rm.has(key):
-				_fail("round_started enthält noch %s (v9: kein Richter)" % key)
+				_fail("round_started enthält noch %s (v9/v10: kein Richter)" % key)
 				return
+		if not rm.has("category") or not str(rm.get("category", "")) in ["alltag", "arbeit", "gaming", "reaktion", "beziehungen", "tiere"]:
+			_fail("round_started ohne gültige v10-Kategorie: %s" % str(rm.get("category", "")))
+			return
 		var memes: Array = rm.get("memes", [])
 		if memes.size() < 3:
 			_fail("Zu wenige Memes in round_started: %d" % memes.size())

@@ -1,6 +1,6 @@
-"""E2E-Test v9: Gast-Modus - 3 Gast-Spieler spielen ein komplettes Spiel.
+"""E2E-Test v10: Gast-Modus - 3 Gast-Spieler spielen ein komplettes Spiel.
 
-Regeln v9:
+Regeln v9/v10:
 - Alle Spieler reichen ein Meme ein und stimmen ab (kein Richter/Director).
 - Runde 1: zyklische Stimmen -> alle je 1 Stimme -> volles Patt -> alle +1.
 - Runde 2: Host bekommt 2 Stimmen -> alleiniger Sieger -> Spielende.
@@ -11,6 +11,7 @@ Ausführen (Backend muss laufen):
 
 Ohne WM_API_BASE wird http://localhost:8000 verwendet.
 """
+import base64
 import asyncio
 import json
 import os
@@ -131,6 +132,9 @@ async def player_task(name: str, code: str, pid: str, token: str, idx: int,
                         for key in ("judge_id", "judge_index", "judge", "judge_name"):
                             check(f"R{round_no} round_started ohne {key}", key not in msg)
                         check(f"R{round_no}: 6 Memes erhalten", len(memes) == 6)
+                        check(f"R{round_no}: kuratierte Kategorie vorhanden",
+                              msg.get("category") in ("alltag", "arbeit", "gaming", "reaktion", "beziehungen", "tiere"),
+                              str(msg.get("category")))
                     if not memes:
                         return {"name": name, "joined": True, "error": "keine Memes",
                                 "played": played, "submitted": submitted, "voted": voted}
@@ -294,7 +298,7 @@ async def check_ws_security(code: str, host_id: str, outsider_token: str, log):
 
 
 async def main():
-    print("=== E2E Gast-Modus Test v9 (3 Gäste, 2 Runden, kein Richter) ===")
+    print("=== E2E Gast-Modus Test v10 (3 Gäste, 2 Runden, kein Richter) ===")
     print(f"Backend: {BASE}\n")
 
     def log(s):
@@ -305,7 +309,7 @@ async def main():
         async with session.get(f"{BASE}/health") as r:
             health = await r.json()
             check("/health 200", r.status == 200, str(r.status))
-            check("/health version 9.0.0", health.get("version") == "9.0.0",
+            check("/health version 10.0.0", health.get("version") == "10.0.0",
                   str(health.get("version")))
             cc = str(r.headers.get("Cache-Control", "")).lower()
             check("/health Cache-Control no-store, no-transform",
@@ -314,7 +318,7 @@ async def main():
         async with session.get(f"{BASE}/api/memes") as r:
             memes = await r.json()
             check("/api/memes 200", r.status == 200, str(r.status))
-            check("/api/memes liefert 100 Memes", isinstance(memes, list) and len(memes) == 100,
+            check("/api/memes liefert 124 Memes", isinstance(memes, list) and len(memes) == 124,
                   str(len(memes) if isinstance(memes, list) else memes))
             cc = str(r.headers.get("Cache-Control", "")).lower()
             check("/api/memes Cache-Control no-store, no-transform",
@@ -324,10 +328,10 @@ async def main():
                 check("Memes nur öffentliche Felder",
                       set(m0.keys()) == {"id", "url", "width", "height", "name"},
                       str(sorted(m0.keys())))
-                check("Meme-URL mit v=9",
-                      all(str(m.get("url", "")).endswith(".png?v=9") for m in memes))
+                check("Meme-URL mit v=10",
+                      all(str(m.get("url", "")).endswith(".png?v=10") for m in memes))
 
-        for mid, expected_ok in ((1, True), (100, True), (101, False)):
+        for mid, expected_ok in ((1, True), (100, True), (101, True), (124, True), (125, False)):
             async with session.get(f"{BASE}/meme-images/{mid}.png") as r:
                 body = await r.read()
                 if expected_ok:
@@ -412,11 +416,78 @@ async def main():
 
         await check_ws_security(code, all_ids[0], users[3]["token"], log)
 
+        print("\n7) v10: Random-Match-Gruppierung nach exakten Einstellungen...")
+        rm_headers = [
+            {"Authorization": f"Bearer {users[i]['token']}"} for i in range(4)
+        ]
+        async with session.post(f"{BASE}/api/rooms/random",
+                                json={"max_players": 2, "rounds_limit": 2},
+                                headers=rm_headers[0]) as r:
+            rm1 = await r.json()
+            check("Random Match 1 erstellt Warteschlange", r.status == 200 and rm1.get("joined") is False, str(rm1)[:120])
+        rm_code = str(rm1.get("code", ""))
+        async with session.post(f"{BASE}/api/rooms/random",
+                                json={"max_players": 4, "rounds_limit": 2},
+                                headers=rm_headers[1]) as r:
+            rm_other = await r.json()
+            check("Random Match andere Einstellungen → anderer Raum",
+                  r.status == 200 and str(rm_other.get("code")) != rm_code and rm_other.get("joined") is False,
+                  f"{rm_other.get('code')} vs {rm_code}")
+        async with session.post(f"{BASE}/api/rooms/random",
+                                json={"max_players": 2, "rounds_limit": 2},
+                                headers=rm_headers[2]) as r:
+            rm2 = await r.json()
+            check("Random Match gleiche Einstellungen → gleicher Raum",
+                  r.status == 200 and str(rm2.get("code")) == rm_code and rm2.get("joined") is True,
+                  str(rm2)[:120])
+            check("Random Match voll → automatisch gestartet, Runde 1 läuft",
+                  rm2.get("room", {}).get("state") == "playing"
+                  and rm2.get("room", {}).get("current_round") == 1
+                  and len(rm2.get("room", {}).get("round_memes", [])) == 6,
+                  str(rm2.get("room", {}).get("state")))
+
+        print("\n8) v10: Chat-Filter (Beleidigungen → ####, Länge bleibt)...")
+        async with session.ws_connect(
+            f"{WS_BASE}/ws/{rm_code}/{users[0]['id']}?token={users[0]['token']}", timeout=10
+        ) as ws_a, session.ws_connect(
+            f"{WS_BASE}/ws/{rm_code}/{users[2]['id']}?token={users[2]['token']}", timeout=10
+        ) as ws_b:
+            await ws_a.send_json({"event": "join_room"})
+            await ws_recv_until(ws_a, {"room_joined", "room_state", "error"}, timeout=10)
+            await ws_b.send_json({"event": "join_room"})
+            await ws_recv_until(ws_b, {"room_joined", "room_state", "error"}, timeout=10)
+            raw_msg = "Du bist ein Idiot, aber fresh!"
+            await ws_a.send_json({"event": "chat", "message": raw_msg})
+            chat = await ws_recv_until(ws_b, {"chat", "error"}, timeout=10)
+            filtered = str(chat.get("message", ""))
+            check("Chat-Filter ersetzt Beleidigung durch #####",
+                  chat.get("event") == "chat" and filtered == "Du bist ein #####, aber fresh!"
+                  and len(filtered) == len(raw_msg),
+                  repr(filtered))
+
+        print("\n9) v10: Eigenes Profilbild hochladen (Avatar)...")
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII="
+        )
+        b64 = "data:image/png;base64," + base64.b64encode(png_bytes).decode()
+        async with session.post(f"{BASE}/api/users/me/avatar", json={"image_base64": b64},
+                                headers=headers) as r:
+            avatar_user = await r.json()
+            avatar_url = str(avatar_user.get("avatar_url", ""))
+            check("Avatar-Upload 200 + user_<id>-URL",
+                  r.status == 200 and avatar_url.startswith(f"/avatars/user_{users[0]['id']}.png?v="),
+                  f"{r.status} {avatar_url}")
+        async with session.get(f"{BASE}{avatar_url}") as r:
+            body = await r.read()
+            check("Hochgeladenes Profilbild abrufbar (PNG)",
+                  r.status == 200 and body == png_bytes and r.headers.get("Content-Type", "").startswith("image/png"),
+                  f"{r.status} {len(body)}")
+
         print(f"\n✅ Erfolgreich: {len(results['ok'])}  ❌ Fehlgeschlagen: {len(results['fail'])}")
         if results["fail"]:
             print("FEHLER:", ", ".join(results["fail"]))
             sys.exit(1)
-        print("\n🎉 GAST-MODUS v9 FUNKTIONIERT KOMPLETT MIT DEM BACKEND!")
+        print("\n🎉 GAST-MODUS v10 FUNKTIONIERT KOMPLETT MIT DEM BACKEND!")
 
 
 if __name__ == "__main__":

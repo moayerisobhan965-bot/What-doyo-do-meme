@@ -45,6 +45,9 @@ func _build_ui() -> void:
 	center.add_child(outer)
 
 	outer.add_child(UI.title("💬 Chat mit Freunden", 42))
+	var filter_hint := UI.label("Frische Sprüche sind ok – Beleidigungen werden automatisch zu ####.", 17, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	filter_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	outer.add_child(filter_hint)
 
 	var friends_panel := UI.panel()
 	outer.add_child(friends_panel)

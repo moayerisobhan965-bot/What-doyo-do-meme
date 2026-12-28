@@ -10,6 +10,9 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
 - ✅ E-Mail-Code-Login (6-stelliger Code per SMTP) + Gast-Login
 - ✅ Dauerhaft angemeldet dank Keycloak-Refresh-Tokens bis zum expliziten Logout (`/api/auth/logout`)
 - ✅ Profil + Statistiken (Spiele, Siege, Siegquote)
+- ✅ **Eigenes Profilbild hochladen** (`POST /api/users/me/avatar`): Base64-Bild
+  (JPEG/PNG/WebP, max. 2 MB), clientseitig auf 512×512 JPEG zugeschnitten, dauerhaft
+  in PostgreSQL gespeichert und unter `/avatars/user_{id}.png?v=<sha12>` ausgeliefert
 - ✅ **Gast-Modus**: `POST /api/auth/guest` erstellt sofort ein spielbereites Konto
   (`GastXXXXXX@guest.local`, verifiziert, Rolle `guest`, kein Passwort nötig)
 - ✅ Gäste dürfen nur Match-Chat – keine Freunde, Freundschaftschats oder Einladungen
@@ -20,8 +23,20 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
 - ✅ **Redis**: Raum-States, Profile, Freundeslisten, Statistiken, Leaderboard, öffentliche Listen, Bild-Cache, Refresh-Token-Zuordnung und Login-Cooldowns
 - ✅ **Keycloak-DB**: eigene PostgreSQL-Instanz für Keycloak
 
-### 🎮 Spiel-Features (kompletter Spielfluss, v9)
-- ✅ Räume erstellen/beitreten (4-stelliger Code) + Random Match (2-10 Spieler)
+### 🎮 Spiel-Features (kompletter Spielfluss, v10)
+- ✅ Räume erstellen/beitreten (4-stelliger Code) + Random Match (2-10 Spieler,
+  5/10/20 Runden oder unbegrenzt)
+- ✅ **Random Match mit Warteschlange**: `POST /api/rooms/random` gruppiert nur
+  wartende Lobby-Spieler mit **exakt gleichen Einstellungen** (`max_players` UND
+  `rounds_limit`). Sobald die gewählte Spielerzahl voll ist, startet das Spiel
+  automatisch (REST und WS-Beitritt). Der Random-Host kann nicht vorzeitig starten.
+- ✅ **Kuratierte Runden**: 6 Kategorien (`alltag`, `arbeit`, `beziehungen`,
+  `reaktion`, `gaming`, `tiere`) mit 72 zugespitzten Captions (`CAPTION_BANK`).
+  Caption und alle 6 Memes einer Runde stammen aus derselben Kategorie; Memes
+  sind mehrfach getaggt (`manifest.json`).
+- ✅ **124 echte Meme-Vorlagen** (JPEGs in `backend/meme_images/`, ausgeliefert
+  über `/meme-images/{id}.png?v=10`) und Avatare, gespeichert in PostgreSQL
+  und in Redis gecacht – 100 Imgflip- + 24 MemeGen-Templates
 - ✅ Echtzeit-Kommunikation (WebSockets, Identität an Token gebunden)
 - ✅ **Kein Richter/Director mehr**: In jeder Runde zieht das System eine Caption,
   **alle Spieler** reichen ein Meme ein und **alle Spieler** stimmen ab
@@ -33,10 +48,11 @@ Multiplayer-Meme-Spiel Backend - **alles in einer Datei**: `backend.py`
   bei Runden-Limit endet das Spiel nach der letzten Runde
 - ✅ **Geteilte Siege**: Bei Punktgleichheit an der Spitze teilen sich alle
   Erstplatzierten den Sieg (Anzeige + Spielhistorie)
+- ✅ **Chat-Filter (autoritativ im Backend)**: frische/freche Sprüche bleiben
+  erlaubt; nur klare Beleidigungen (Deutsch/Englisch) werden durch `#` in
+  exakt gleicher Zeichenlänge ersetzt (z. B. `Idiot` → `#####`). Gilt für
+  Match-Chat (WebSocket) und Freundschafts-Chat.
 - ✅ Automatischer Rundenfortschritt, Match-Chat, Spielhistorie in PostgreSQL
-- ✅ **100 echte Meme-Vorlagen** (JPEGs in `backend/meme_images/`, ausgeliefert
-  über `/meme-images/{id}.png?v=9`) und Avatare, gespeichert in PostgreSQL
-  und in Redis gecacht
 
 ### 🛠️ Tech-Stack
 - ✅ FastAPI (Python 3.11+)
@@ -59,9 +75,11 @@ docker compose up -d --build
 
 Der Keycloak-Realm `whatmeme`, die Rollen `player`/`guest`/`admin` und der
 Client `whatmeme-backend` werden beim Backend-Start automatisch erstellt.
-Avatare und die 100 echten Meme-Bilder aus `meme_images/` werden beim ersten Start
+Avatare und die 124 echten Meme-Bilder aus `meme_images/` werden beim ersten Start
 (und bei Aktualisierungen) in die Tabelle `images` geschrieben.
-Meme-Vorlagen: Imgflip (`https://imgflip.com`) – siehe `backend/meme_images/manifest.json`.
+Meme-Vorlagen: Imgflip (`https://imgflip.com`) und MemeGen (`https://memegen.link`) –
+siehe `backend/meme_images/manifest.json` (Version 10, Kategorien pro Meme).
+Hochgeladene Profilbilder liegen dauerhaft in `images` unter `avatar_upload:{user_id}`.
 
 ## ⚙️ Konfiguration (Umgebungsvariablen)
 
@@ -95,7 +113,7 @@ Meme-Vorlagen: Imgflip (`https://imgflip.com`) – siehe `backend/meme_images/ma
 
 ### REST
 ```
-GET  /health                    Status (DB, Redis, Keycloak, Version 9.0.0)
+GET  /health                    Status (DB, Redis, Keycloak, Version 10.0.0)
 POST /api/auth/guest           {} → sofort spielbereites Gast-Konto (Rolle guest)
 POST /api/auth/email-code/request {email} → sendet 6-stelligen Code, legt Konto bei Bedarf an
 POST /api/auth/login-code      {email, code} → Keycloak-Tokens (Access + Refresh)
@@ -108,14 +126,17 @@ GET  /api/auth/google/url?port=8123      Google-Login starten (Legacy)
 POST /api/auth/google/callback  {code, state, port}
 GET  /api/users/me             (Bearer-Token)
 GET  /api/users/me/stats       (Bearer-Token, aus PostgreSQL, in Redis gecacht)
+PUT  /api/users/me/profile     {username, avatar_url} (eigenes oder eingebautes Avatar)
+POST /api/users/me/avatar      {image_base64} → eigenes Profilbild (JPEG/PNG/WebP, max. 2 MB)
 GET  /api/leaderboard          Bestenliste (PostgreSQL + Redis-Cache)
 GET  /api/friends              (nur player/admin, Gäste erhalten 403)
 POST /api/rooms                {max_players: 2-10, rounds_limit: 0|5|10|20} → 4-stelliger Code
+POST /api/rooms/random         {max_players, rounds_limit} → Warteschlange/Gruppierung, Auto-Start bei voll
 GET  /api/rooms/{code}
-GET  /api/memes                Meme-Liste (100 Memes, nur öffentliche Felder, Redis-Cache)
-GET  /api/captions             Textkarten (Redis-Cache)
+GET  /api/memes                Meme-Liste (124 Memes, nur öffentliche Felder, Redis-Cache)
+GET  /api/captions             Textkarten (72 kuratierte Captions, Redis-Cache)
 GET  /api/avatars              Avatar-Liste (Redis-Cache)
-GET  /avatars/{id}.png         Avatare aus Redis/PostgreSQL (cachebar)
+GET  /avatars/{id}.png         Avatare aus Redis/PostgreSQL (cachebar, auch user_{id}.png)
 GET  /meme-images/{id}.png     Meme-Bilder aus Redis/PostgreSQL (cachebar)
 ```
 
@@ -145,7 +166,7 @@ Client → Server:
 {"event": "submit_meme", "meme_id": 42}        (alle Spieler, einmal pro Runde)
 {"event": "vote", "target_player_id": "7"}     (alle Spieler, nicht für sich selbst)
 {"event": "next_round"}                        (Ergebnis überspringen, nur Teilnehmer)
-{"event": "chat", "message": "..."}            (Match-Chat, nur Teilnehmer)
+{"event": "chat", "message": "..."}            (Match-Chat, nur Teilnehmer; Beleidigungen → ####)
 ```
 
 Server → Client:
@@ -177,7 +198,7 @@ alle Erstplatzierten. Es gibt keine `judge_*`-Felder mehr.
 DATABASE_URL="...localhost:5432..." REDIS_URL="redis://localhost:6379/0" \
 WIN_SCORE=2 DEV_CODE_RETURN=1 python3 -m uvicorn backend:app --port 8001
 
-# Unit-Tests (Spielregeln v9, ohne DB/Redis/Netzwerk):
+# Unit-Tests (Spielregeln v10, ohne DB/Redis/Netzwerk):
 python3 -m unittest backend/tests/test_game_logic.py -v
 
 # API-Tests (FastAPI TestClient, gemockter Store):
@@ -191,14 +212,17 @@ WM_API_BASE=http://localhost:8001 python3 tests/test_guest_e2e.py
 ```
 
 Der Gast-E2E-Test spielt zwei Runden: Runde 1 endet im vollen Patt (alle +1),
-Runde 2 mit eindeutigem Sieger. Geprüft werden außerdem 100 Memes, `v=9`-URLs,
-Cache-Header, WS-Identitätsprüfung und Teilnehmer-Schutz.
+Runde 2 mit eindeutigem Sieger. Geprüft werden außerdem 124 Memes, `v=10`-URLs,
+kuratierte Kategorien, der Chat-Filter (`Idiot` → `#####`), Random-Match-Gruppierung
+mit Auto-Start, Avatar-Upload, Cache-Header, WS-Identitätsprüfung und Teilnehmer-Schutz.
 
-## 🎮 Spielablauf (Server-Logik v9)
+## 🎮 Spielablauf (Server-Logik v10)
 
-1. **Lobby**: Host erstellt Raum (REST, `max_players` 2-10 und `rounds_limit`)
-2. **Runde**: Zufällige Caption + 6 zufällige Memes; **alle Spieler** sind
-   Einsender und Wähler (kein Richter)
+1. **Lobby**: Host erstellt Raum (REST, `max_players` 2-10 und `rounds_limit`).
+   Random Match (`POST /api/rooms/random`) wartet mit exakt gleichen Einstellungen
+   und startet automatisch, sobald die Spielerzahl erreicht ist.
+2. **Runde**: Kuratierte Kategorie → zugespitzte Caption + 6 passende Memes aus
+   derselben Kategorie; **alle Spieler** sind Einsender und Wähler (kein Richter)
 3. **Einsendung**: Jeder Spieler wählt genau ein Meme aus den 6 Vorlagen
 4. **Voting**: Sobald alle eingesendet haben, stimmen alle für eine fremde
    Einsendung ab (eigene Stimme wird abgelehnt)
@@ -211,6 +235,10 @@ Cache-Header, WS-Identitätsprüfung und Teilnehmer-Schutz.
      sich alle Bestplatzierten den Sieg
    - `rounds_limit = 0` (unbegrenzt): sobald jemand `WIN_SCORE` (5) Punkte erreicht
 7. **Game-Over**: Sieger (ggf. mehrere) + Endstand + Spielhistorie wird gespeichert
+8. **Chat**: Match- und Freundschafts-Chat laufen durch `filter_insults`:
+   nur Beleidigungen werden durch `#` in gleicher Länge ersetzt, freche Sprüche
+   bleiben unverändert. Profilbild-Uploads werden clientseitig auf 512×512 JPEG
+   zugeschnitten, vom Backend validiert (max. 2 MB) und dauerhaft gespeichert.
 
 > ⚠️ Wichtig: Alle Raum-Änderungen laufen über per-Raum-`asyncio.Lock`s
 > (verhindert Lost-Update-Races bei gleichzeitigem Beitreten).
