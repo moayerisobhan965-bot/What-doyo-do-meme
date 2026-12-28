@@ -100,6 +100,10 @@ Hochgeladene Profilbilder liegen dauerhaft in `images` unter `avatar_upload:{use
 | `SMTP_HOST` / `SMTP_PORT` | SMTP-Server (z. B. Brevo) | `smtp.gmail.com` / `587` |
 | `SMTP_USER` / `SMTP_PASSWORD` | SMTP-Zugang | leer |
 | `SMTP_FROM` / `SMTP_FROM_NAME` | Absender | `SMTP_USER` / `What Meme` |
+| `APP_ENV` | `production` aktiviert Produktionsmodus (Docs/OpenAPI aus, strikte Sicherheitsheader) | `development` |
+| `CORS_ORIGINS` | Kommagetrennte erlaubte Origins (Produktion: explizit, keine Wildcards) | `https://whatmeme.duckdns.org` (production) |
+| `ALLOWED_HOSTS` | Kommagetrennte erlaubte Host-Header (`TrustedHostMiddleware`) | `whatmeme.duckdns.org,localhost,127.0.0.1` (production) |
+| `RATE_LIMIT_ENABLED` | Rate-Limits aktiv (`1`) oder aus (`0`, nur für lokale Tests) | `1` |
 | `WIN_SCORE` | Punkte zum Sieg | `5` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access-Token-Gültigkeit | `60` |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh-Token-Gültigkeit | `3650` |
@@ -108,6 +112,31 @@ Hochgeladene Profilbilder liegen dauerhaft in `images` unter `avatar_upload:{use
 
 > ⚠️ Ohne SMTP-Zugang können keine E-Mail-Codes versendet werden. In Produktion
 > muss `SMTP_PASSWORD` gesetzt sein; `DEV_CODE_RETURN` bleibt `0`.
+
+## 🛡️ Sicherheit & Härtung (Produktion)
+
+### Backend
+- `APP_ENV=production` deaktiviert Debug-Modus sowie `/docs`, `/redoc` und `/openapi.json`. Der Index verlinkt die Dokumentation nur im Debug-Modus.
+- Explizite CORS-Allowlist (`CORS_ORIGINS`), `TrustedHostMiddleware` (`ALLOWED_HOSTS`) und Security-Header (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, CSP). Der `Server`-Header wird entfernt; HSTS setzt der Edge-Proxy.
+- Request-Body-Limit: Anfragen über 3,2 MB werden mit `413` abgelehnt; Caddy begrenzt zusätzlich auf 5 MB. WebSocket-Nachrichten sind auf 64 KB begrenzt.
+- Rate-Limits über Redis (mit In-Memory-Fallback): pro IP für Auth-/API-/Public-Endpunkte und WS-Handshakes, pro E-Mail für Login und Login-Code, zusätzlich max. 50 WS-Nachrichten pro 10 s. Überschreitungen liefern `429` mit `Retry-After`.
+- WebSockets: Origin-Allowlist, Bindung an Token und Spieler-ID, Raumcode-Validierung (`4` Ziffern), Nachrichten- und Verbindungslimits.
+- Keycloak: Brute-Force-Schutz im Realm (`failureFactor=10`, temporäre Sperren), Admin- und Master-Konsole sind über den Edge-Proxy nicht erreichbar (`403`).
+- Container: Backend als Non-Root (`appuser`) mit `no-new-privileges`; Postgres, Redis und Keycloak sind nur intern im Docker-Netz erreichbar. Uvicorn läuft mit `--no-server-header`, `--ws-max-size 65536` sowie Ping-/Keepalive-Limits.
+- Uploads: Avatare max. 2 MB, Base64-Dekodierung und strikte Bildvalidierung (JPEG/PNG/WebP).
+
+### Server & Edge
+- Extern sind nur die Ports 22 (SSH), 80 und 443 erreichbar. IPv4-Firewall mit Default-Reject und SSH-`recent`-Rate-Limit (max. 8 neue Verbindungen/60 s), IPv6 mit Default-Drop. Interne Dienste lauschen nur auf `127.0.0.1`.
+- Caddy: TLS mit HTTP→HTTPS-Redirect, HSTS, Security-Header, CSP für `/app/*`, JSON-Access-Log (`0640`), Keycloak-Admin-/Master-Pfade `403`, Request-Body-Limit 5 MB.
+- Fail2ban: `sshd` (5 Fehlversuche/10 min, 1 h Bann) und `caddy-auth` (15 Antworten mit 401/403/429 in 5 min auf Port 80/443, 1 h Bann). Ban-/Unban-Aktionen wurden getestet.
+- SSH: nur Public-Key-Auth, `PermitRootLogin no`, `MaxAuthTries 3`, `AllowUsers ubuntu`, kein X11-/Agent-Forwarding, `LoginGraceTime 20`.
+- Host: `unattended-upgrades` aktiv, `rpcbind` deaktiviert und masked, Sysctl-Härtung (SYN-Cookies, Redirect-/Source-Route-Schutz, `dmesg_restrict`, `kptr_restrict=2`, `ptrace_scope=1`, Protected Hardlinks/Symlinks/FIFOs).
+- Secrets: `.env` mit Rechten `600` und starken Zufallswerten; `DEV_CODE_RETURN=0`.
+
+### Tests
+- `backend/tests/test_api.py` enthält `TestSecurityHardening` und `TestSecurityBodyLimit` (Security-Header, Trusted Host, CORS, `429` inkl. `Retry-After`, Docs aus, `413`).
+- Produktions-Smoke-Test (Headless Mobile, 2 Spieler): Gast-Login, Profil, Session-Wiederherstellung, Sound-Toggle, Random Match mit Auto-Start, Match-Chat per Enter, Meme-Einreichung, Voting, Patt-Ergebnis und automatische Folgerunde – ohne CSP-, CORS- oder WebSocket-Fehler.
+- Regression: `46` Backend-Tests und `21` Godot-Szenen-Tests bestanden.
 
 ## 🔌 API
 

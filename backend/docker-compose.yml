@@ -4,8 +4,13 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"
+    security_opt:
+      - no-new-privileges:true
     environment:
       APP_ENV: production
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://whatmeme.duckdns.org}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-whatmeme.duckdns.org,localhost,127.0.0.1}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-1}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
       DATABASE_URL: postgresql+asyncpg://postgres:${DB_PASS}@db:5432/whatmeme
       REDIS_URL: redis://redis:6379/0

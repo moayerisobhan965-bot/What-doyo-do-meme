@@ -248,3 +248,87 @@ class TestUserEndpoints:
     def test_friends_forbidden_without_token(self):
         response = client.get("/api/friends")
         assert response.status_code == 401
+
+
+class TestSecurityHardening:
+    """Tests für Security-Header, Trusted Hosts, CORS und Rate-Limits."""
+
+    def test_security_headers_present(self):
+        response = client.get("/health", headers={"X-Forwarded-For": "198.51.100.7"})
+        assert response.status_code == 200
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.headers.get("x-frame-options") == "DENY"
+        assert response.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+        assert "geolocation=()" in response.headers.get("permissions-policy", "")
+        assert response.headers.get("cross-origin-resource-policy") == "same-origin"
+
+    def test_untrusted_host_rejected(self):
+        response = client.get("/health", headers={"Host": "evil.example"})
+        assert response.status_code == 400
+
+    def test_cors_only_allows_configured_origin(self):
+        evil = client.options("/api/rooms", headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization",
+        })
+        assert "access-control-allow-origin" not in evil.headers
+        good = client.options("/api/rooms", headers={
+            "Origin": "https://whatmeme.duckdns.org",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization",
+        })
+        assert good.status_code == 200
+        assert good.headers.get("access-control-allow-origin") == "https://whatmeme.duckdns.org"
+        assert good.headers.get("access-control-allow-credentials") == "true"
+
+    def test_login_rate_limit_returns_429(self, monkeypatch):
+        fake = _FakeStore()
+        monkeypatch.setattr(backend, "store", fake)
+        backend.rate_limiter.reset_local()
+        headers = {"X-Forwarded-For": "203.0.113.55"}
+        codes = []
+        for _ in range(31):
+            response = client.post("/api/auth/login",
+                                   json={"email": "invalid", "password": "x"},
+                                   headers=headers)
+            codes.append(response.status_code)
+        assert codes[0] == 400
+        assert codes[-1] == 429
+        assert 429 not in codes[:30]
+        blocked = client.post("/api/auth/login", json={"email": "invalid", "password": "x"},
+                              headers=headers)
+        assert blocked.status_code == 429
+        assert int(blocked.headers.get("retry-after", "0")) >= 1
+        assert blocked.headers.get("x-content-type-options") == "nosniff"
+        assert blocked.headers.get("cache-control") == "no-store"
+        backend.rate_limiter.reset_local()
+
+    def test_production_hides_docs_and_openapi(self):
+        import os
+        import subprocess
+        code = (
+            "import sys; sys.path.insert(0, '.'); import backend; "
+            "print('CFG', backend.app.docs_url, backend.app.redoc_url, "
+            "backend.app.openapi_url, '|', ','.join(backend.settings.CORS_ORIGINS))"
+        )
+        env = os.environ.copy()
+        env["APP_ENV"] = "production"
+        env["KEYCLOAK_ENABLED"] = "0"
+        env.pop("CORS_ORIGINS", None)
+        out = subprocess.check_output(
+            [sys.executable, "-c", code], cwd=str(BACKEND_DIR), env=env, text=True, timeout=60
+        )
+        line = [l for l in out.splitlines() if l.startswith("CFG")][-1]
+        assert line == "CFG None None None | https://whatmeme.duckdns.org", line
+
+
+class TestSecurityBodyLimit:
+    def test_oversized_request_body_rejected_with_413(self):
+        big = b'{"x":"' + b"a" * 3_200_010 + b'"}'
+        response = client.post("/api/auth/login", content=big,
+                               headers={"Content-Type": "application/json",
+                                        "X-Forwarded-For": "198.51.100.88"})
+        assert response.status_code == 413
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.headers.get("cache-control") == "no-store"

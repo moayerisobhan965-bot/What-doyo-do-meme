@@ -5,6 +5,7 @@ GEFIXT - funktioniert mit Godot 4.7 Client, Web und Mobile
 """
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import random
@@ -90,8 +91,22 @@ class Settings:
     GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
     # Ziel-URL nach dem Web-Google-Login (Fragment mit Tokens wird angehängt)
     PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "https://python-sig-cove-departmental.trycloudflare.com/app/")
+    # Sicherheit: CORS/Trusted-Hosts sind in Produktion explizit (keine Wildcards).
+    CORS_ORIGINS_RAW = os.getenv(
+        "CORS_ORIGINS",
+        "https://whatmeme.duckdns.org" if APP_ENV == "production" else
+        "https://whatmeme.duckdns.org,http://localhost:8000,http://127.0.0.1:8000",
+    )
+    ALLOWED_HOSTS_RAW = os.getenv(
+        "ALLOWED_HOSTS",
+        "whatmeme.duckdns.org,localhost,127.0.0.1" if APP_ENV == "production" else
+        "whatmeme.duckdns.org,localhost,127.0.0.1,testserver",
+    )
+    RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "1") == "1"
 
 settings = Settings()
+settings.CORS_ORIGINS = [o.strip().rstrip("/") for o in settings.CORS_ORIGINS_RAW.split(",") if o.strip()]
+settings.ALLOWED_HOSTS = [h.strip() for h in settings.ALLOWED_HOSTS_RAW.split(",") if h.strip()]
 
 # ===== DATABASE =====
 Base = declarative_base()
@@ -674,6 +689,14 @@ class KeycloakService:
             "ssoSessionMaxLifespan": 315360000,
             "offlineSessionIdleTimeout": 315360000,
             "revokeRefreshToken": False,
+            "bruteForceProtected": True,
+            "permanentLockout": False,
+            "maxFailureWaitSeconds": 900,
+            "minimumQuickLoginWaitSeconds": 60,
+            "waitIncrementSeconds": 60,
+            "quickLoginCheckMilliSeconds": 1000,
+            "maxDeltaTimeSeconds": 43200,
+            "failureFactor": 10,
         }
         status, existing, _ = await self._admin("GET", f"/realms/{realm}", ok=None)
         if status == 404:
@@ -2627,6 +2650,215 @@ class WebClientGZipMiddleware:
 
         await self.app(scope, receive, send_without_transform)
 
+# ===== SECURITY: RATE LIMITING, SECURITY HEADERS, WS-ORIGIN-SCHUTZ =====
+class RateLimiter:
+    """Redis-backed fixed-window rate limiter with in-memory fallback."""
+
+    def __init__(self):
+        self._memory: Dict[str, tuple] = {}
+        self._lock = asyncio.Lock()
+
+    def reset_local(self):
+        self._memory.clear()
+
+    @staticmethod
+    def _key(key: str) -> str:
+        return "rl:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:40]
+
+    async def hit(self, key: str, limit: int, window: int) -> tuple:
+        if not settings.RATE_LIMIT_ENABLED or limit <= 0 or window <= 0:
+            return True, 0
+        redis_key = self._key(key)
+        count = None
+        ttl = window
+        client = getattr(store, "client", None)
+        if client is not None and hasattr(client, "set"):
+            try:
+                created = await asyncio.wait_for(
+                    client.set(redis_key, 1, ex=window, nx=True), timeout=0.35
+                )
+                if created:
+                    count = 1
+                else:
+                    count = int(await asyncio.wait_for(client.incr(redis_key), timeout=0.35))
+                    ttl_value = await asyncio.wait_for(client.ttl(redis_key), timeout=0.35)
+                    ttl = max(int(ttl_value), 1)
+            except Exception:
+                count = None
+        if count is None:
+            now = time.monotonic()
+            async with self._lock:
+                current, expires = self._memory.get(redis_key, (0, 0.0))
+                if expires <= now:
+                    current, expires = 0, now + window
+                current += 1
+                self._memory[redis_key] = (current, expires)
+                if len(self._memory) > 10000:
+                    self._memory = {k: v for k, v in self._memory.items() if v[1] > now}
+                count = current
+                ttl = max(int(expires - now), 1)
+        allowed = count <= limit
+        return allowed, (ttl if not allowed else 0)
+
+    async def clear(self, key: str):
+        redis_key = self._key(key)
+        self._memory.pop(redis_key, None)
+        client = getattr(store, "client", None)
+        if client is not None and hasattr(client, "delete"):
+            try:
+                await asyncio.wait_for(client.delete(redis_key), timeout=0.35)
+            except Exception:
+                pass
+
+rate_limiter = RateLimiter()
+
+def _rate_limit_rule(method: str, path: str):
+    if method == "OPTIONS":
+        return None
+    if path.startswith("/api/auth/"):
+        if path in ("/api/auth/forgot-password", "/api/auth/email-code/request"):
+            return ("email_send", 5, 600)
+        if path == "/api/auth/guest":
+            return ("guest", 20, 600)
+        if path in ("/api/auth/verify-email", "/api/auth/reset-password"):
+            return ("auth_code", 10, 600)
+        if path in (
+            "/api/auth/login", "/api/auth/login-code", "/api/auth/register",
+            "/api/auth/refresh",
+        ):
+            return ("auth", 30, 60)
+        return ("auth_other", 60, 60)
+    if path == "/api/users/me/avatar" and method == "POST":
+        return ("avatar", 10, 600)
+    if path == "/api/chat/friends" and method == "POST":
+        return ("chat_send", 30, 60)
+    if path == "/api/friends/request" and method == "POST":
+        return ("friend_request", 20, 600)
+    if method == "POST" and path in ("/api/rooms", "/api/rooms/random"):
+        return ("room_create", 30, 60)
+    if path.startswith("/api/"):
+        return ("api", 600, 60)
+    if path in ("/", "/health"):
+        return ("public", 300, 60)
+    return ("other", 300, 60)
+
+def _client_ip_from_scope(scope) -> str:
+    headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1")
+        for k, v in scope.get("headers", [])
+    }
+    for header in ("x-forwarded-for", "x-real-ip"):
+        raw = headers.get(header, "")
+        if raw:
+            candidate = raw.split(",")[0].strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+    client = scope.get("client")
+    if client and client[0]:
+        try:
+            return str(ipaddress.ip_address(client[0]))
+        except ValueError:
+            return str(client[0])
+    return "unknown"
+
+SECURITY_HEADERS = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"geolocation=(), microphone=(), camera=(), payment=()"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+)
+
+class SecurityMiddleware:
+    """Fügt Security-Header hinzu und erzwingt IP-Rate-Limits für HTTP und WS."""
+
+    def __init__(self, app):
+        self.app = app
+
+    @staticmethod
+    async def _send_with_headers(send, message, is_html=False):
+        if message.get("type") == "http.response.start":
+            headers = list(message.get("headers", []))
+            existing = {k.lower() for k, _ in headers}
+            for key, value in SECURITY_HEADERS:
+                if key not in existing:
+                    headers.append((key, value))
+            if not settings.DEBUG and b"content-security-policy" not in existing:
+                csp = (
+                    b"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+                    if is_html else b"default-src 'none'; frame-ancestors 'none'"
+                )
+                headers.append((b"content-security-policy", csp))
+            headers = [(k, v) for (k, v) in headers if k.lower() != b"server"]
+            message = dict(message)
+            message["headers"] = headers
+        await send(message)
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type == "http":
+            path = scope.get("path", "")
+            method = scope.get("method", "GET").upper()
+            is_html = path in ("/", "/docs", "/redoc")
+            if method in ("POST", "PUT", "PATCH"):
+                raw_length = None
+                for k, v in scope.get("headers", []):
+                    if k.lower() == b"content-length":
+                        raw_length = v.decode("latin-1")
+                        break
+                try:
+                    body_size = int(raw_length) if raw_length else 0
+                except ValueError:
+                    body_size = 0
+                if body_size > 3_200_000:
+                    response = JSONResponse(
+                        status_code=413,
+                        content={"detail": "Anfrage ist zu groß."},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                    await response(scope, receive, lambda m: self._send_with_headers(send, m, is_html))
+                    return
+            ip = _client_ip_from_scope(scope)
+            rule = _rate_limit_rule(method, path)
+            if rule is not None:
+                bucket, limit, window = rule
+                allowed, retry = await rate_limiter.hit(f"http:{bucket}:{ip}", limit, window)
+                if allowed and bucket not in ("api", "public", "other"):
+                    allowed, retry = await rate_limiter.hit(f"http:global:{ip}", 900, 60)
+                if not allowed:
+                    response = JSONResponse(
+                        status_code=429,
+                        content={"detail": "Zu viele Anfragen. Bitte versuche es später erneut."},
+                        headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+                    )
+                    await response(scope, receive, lambda m: self._send_with_headers(send, m, is_html))
+                    return
+
+            async def send_wrapper(message):
+                await self._send_with_headers(send, message, is_html)
+
+            await self.app(scope, receive, send_wrapper)
+            return
+        if scope_type == "websocket":
+            origin = None
+            for k, v in scope.get("headers", []):
+                if k.lower() == b"origin":
+                    origin = v.decode("latin-1").strip().rstrip("/")
+                    break
+            if origin and origin not in {o.rstrip("/") for o in settings.CORS_ORIGINS}:
+                await send({"type": "websocket.close", "code": 1008, "reason": "Origin nicht erlaubt"})
+                return
+            ip = _client_ip_from_scope(scope)
+            allowed, _ = await rate_limiter.hit(f"ws:handshake:{ip}", 30, 60)
+            if not allowed:
+                await send({"type": "websocket.close", "code": 1013, "reason": "Zu viele Verbindungen"})
+                return
+            await self.app(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
@@ -2658,18 +2890,22 @@ app = FastAPI(
     title=settings.APP_NAME,
     description="Multiplayer Meme Game Backend",
     version=settings.VERSION,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials="*" not in settings.CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    max_age=600,
 )
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
 
 @app.exception_handler(KeycloakError)
 async def keycloak_error_handler(_request, exc: KeycloakError):
@@ -2677,6 +2913,8 @@ async def keycloak_error_handler(_request, exc: KeycloakError):
 # Web-Client (WASM) komprimiert ausliefern -> deutlich schneller über den Tunnel.
 # API-Antworten werden absichtlich NICHT komprimiert (Godot HTTPRequest).
 app.add_middleware(WebClientGZipMiddleware)
+# Sicherheits-Header + Rate-Limits als äußerste Schicht (auch für Fehler/CORS/429).
+app.add_middleware(SecurityMiddleware)
 
 # Optional: gebaute Godot-Web-App (v4) unter /app/ ausliefern
 WEB_CLIENT_DIR = os.getenv("WEB_CLIENT_DIR", "/app/web")
@@ -2853,7 +3091,6 @@ async def health_check():
         "status": "healthy" if healthy else "degraded",
         "app": settings.APP_NAME,
         "version": settings.VERSION,
-        "env": settings.APP_ENV,
         "database": "connected" if db_ok else "error",
         "redis": "connected" if redis_ok else "error",
     }
@@ -2905,6 +3142,10 @@ async def register(user_data: UserRegister, db: AsyncSession = Depends(get_db)):
 @app.post("/api/auth/login", response_model=TokenResponse)
 async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
     email = require_valid_email(credentials.email)
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()[:24]
+    allowed, _ = await rate_limiter.hit(f"login_email:{email_key}", 20, 900)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Zu viele Anmeldeversuche. Bitte später erneut versuchen.")
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalar_one_or_none()
     password_candidates = [credentials.password]
@@ -2929,6 +3170,7 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db)):
     if not user.is_verified:
         raise HTTPException(status_code=400, detail="Bitte verifiziere zuerst deine E-Mail")
 
+    await rate_limiter.clear(f"login_email:{email_key}")
     return TokenResponse(**await _build_token_response(db, user))
 
 @app.post("/api/auth/guest")
@@ -3110,6 +3352,10 @@ async def request_email_code(data: EmailCodeRequest, db: AsyncSession = Depends(
 async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get_db)):
     """Meldet mit E-Mail + 6-stelligem Code an, ohne das Passwort zu ändern."""
     email = require_valid_email(data.email)
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()[:24]
+    allowed, _ = await rate_limiter.hit(f"login_code:{email_key}", 10, 900)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Zu viele Code-Versuche. Bitte später erneut versuchen.")
     code = re.sub(r"[^0-9]", "", str(data.code))
     if len(code) != 6:
         raise HTTPException(status_code=400, detail="Code ungültig oder abgelaufen")
@@ -3133,6 +3379,7 @@ async def login_with_code(data: LoginCodeRequest, db: AsyncSession = Depends(get
     await db.commit()
     await db.refresh(user)
 
+    await rate_limiter.clear(f"login_code:{email_key}")
     print(f"✅ Code-Login für {user.email}")
     return TokenResponse(**await _build_token_response(db, user))
 
@@ -3910,6 +4157,11 @@ async def get_captions():
 # ===== WEBSOCKET =====
 @app.websocket("/ws/{room_code}/{player_id}")
 async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: str):
+    if not re.fullmatch(r"\d{4}", room_code) or not str(player_id).isdigit():
+        await websocket.accept()
+        await websocket.send_json({"event": "error", "message": "Ungültiger Raum oder Spieler"})
+        await websocket.close(code=4400)
+        return
     token = websocket.query_params.get("token")
     async with AsyncSessionLocal() as session:
         user = await get_user_from_token(token, session)
@@ -3935,10 +4187,23 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
     await manager.connect(room_code, player_id, websocket)
 
     try:
+        msg_window_start = time.monotonic()
+        msg_count = 0
         while True:
             data = await websocket.receive_json()
             if not isinstance(data, dict):
                 continue
+            now = time.monotonic()
+            if now - msg_window_start >= 10.0:
+                msg_window_start = now
+                msg_count = 0
+            msg_count += 1
+            if msg_count > 50:
+                await manager.send_to_player(room_code, player_id, {
+                    "event": "error", "message": "Zu viele Nachrichten"
+                })
+                await websocket.close(code=1008)
+                return
             event = data.get("event")
             if settings.DEBUG:
                 print(f"📨 WS {room_code}/{player_id} <- {event}")
@@ -4045,7 +4310,8 @@ async def websocket_endpoint(websocket: WebSocket, room_code: str, player_id: st
 # ===== INDEX =====
 @app.get("/", response_class=HTMLResponse)
 async def index():
-    return """
+    docs_link = ' | <a href="/docs">Dokumentation</a>' if settings.DEBUG else ""
+    return f"""
     <!DOCTYPE html>
     <html>
     <head>
@@ -4053,16 +4319,15 @@ async def index():
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <style>
-            body { font-family: Arial, sans-serif; text-align: center; padding: 50px; background: #1a1a2e; color: #eee; }
-            h1 { color: #4CAF50; }
-            a { color: #4CAF50; text-decoration: none; }
+            body {{ font-family: Arial, sans-serif; text-align: center; padding: 50px; background: #1a1a2e; color: #eee; }}
+            h1 {{ color: #4CAF50; }}
+            a {{ color: #4CAF50; text-decoration: none; }}
         </style>
     </head>
     <body>
         <h1>🎮 What Meme</h1>
         <p>Backend läuft erfolgreich! (Version 10.0.0)</p>
-        <p><a href="/app/">🎮 Web-Client v10 öffnen</a></p>
-        <p><a href="/docs">Dokumentation</a> | <a href="/health">Health Check</a></p>
+        <p><a href="/app/">🎮 Web-Client v10 öffnen</a>{docs_link} | <a href="/health">Health Check</a></p>
     </body>
     </html>
     """
